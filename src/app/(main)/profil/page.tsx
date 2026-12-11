@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -11,12 +11,59 @@ import {
   ShieldCheck,
   ChevronRight,
   LogOut,
-  Power,
 } from 'lucide-react';
+import {
+  clearParticipantSession,
+  fetchParticipantProfile,
+  getParticipantToken,
+  getSavedParticipantUser,
+} from '@/lib/api';
+
+function getInitials(name: string): string {
+  const parts = (name || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length === 0) return 'SP';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
 
 export default function ProfilPage() {
   const router = useRouter();
   const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [userName, setUserName] = useState('Peserta SignalProtect');
+  const [userPhone, setUserPhone] = useState('-');
+
+  useEffect(() => {
+    const token = getParticipantToken();
+    if (!token) {
+      router.replace('/login');
+      return;
+    }
+
+    const cached = getSavedParticipantUser();
+    if (cached) {
+      const cachedName = cached.full_name || (cached as { name?: string }).name;
+      if (cachedName) setUserName(cachedName);
+      if (cached.phone_number) setUserPhone(cached.phone_number);
+    }
+
+    fetchParticipantProfile()
+      .then((prof) => {
+        if (prof.full_name) setUserName(prof.full_name);
+        if (prof.phone_number) setUserPhone(prof.phone_number);
+      })
+      .catch(() => {
+        // Tetap tampilkan data sesi tersimpan jika request gagal
+      });
+  }, [router]);
+
+  const handleConfirmLogout = () => {
+    clearParticipantSession();
+    setShowLogoutModal(false);
+    router.push('/login');
+  };
 
   const umumMenus = [
     {
@@ -31,7 +78,7 @@ export default function ProfilPage() {
     },
     {
       label: 'Ubah Kata Sandi',
-      href: '/change-phone',
+      href: '/profil/ubah-sandi',
       icon: Lock,
     },
   ];
@@ -39,12 +86,12 @@ export default function ProfilPage() {
   const lainnyaMenus = [
     {
       label: 'Syarat dan Ketentuan',
-      href: '#syarat',
+      href: '/profil/syarat-ketentuan',
       icon: FileText,
     },
     {
-      label: 'Kebijakan Pengguna',
-      href: '#kebijakan',
+      label: 'Kebijakan Privasi',
+      href: '/profil/kebijakan-pengguna',
       icon: ShieldCheck,
     },
   ];
@@ -71,13 +118,13 @@ export default function ProfilPage() {
         {/* Card Identitas User */}
         <div className="bg-white rounded-2xl p-4 md:p-5 shadow-xs border border-gray-100 flex items-center gap-4">
           <div className="w-12 h-12 rounded-full bg-[#830958] text-white font-bold text-base flex items-center justify-center shrink-0">
-            WN
+            {getInitials(userName)}
           </div>
           <div>
             <h2 className="text-[14.5px] md:text-base font-bold text-gray-900">
-              Wahyu Nugraha
+              {userName}
             </h2>
-            <p className="text-[12.5px] text-gray-500 mt-0.5">081312365478</p>
+            <p className="text-[12.5px] text-gray-500 mt-0.5">{userPhone}</p>
           </div>
         </div>
 
@@ -152,13 +199,15 @@ export default function ProfilPage() {
         </div>
       </div>
 
-      {/* Modal Konfirmasi Keluar (Sesuai Gambar 2 Paling Kanan) */}
+      {/* Modal Konfirmasi Keluar dengan Aset notif-logout.svg */}
       {showLogoutModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
           <div className="w-full max-w-[330px] bg-white rounded-2xl p-6 flex flex-col items-center text-center shadow-xl">
-            <div className="w-16 h-16 rounded-full border-[3px] border-[#F5A623] flex items-center justify-center mb-4">
-              <Power className="w-8 h-8 text-[#D81B60]" strokeWidth={2.4} />
-            </div>
+            <img
+              src="/images/notif-logout.svg"
+              alt="Konfirmasi Keluar"
+              className="w-[76px] h-[76px] object-contain mb-4"
+            />
 
             <p className="text-[14.5px] font-semibold text-gray-900 mb-6">
               Anda yakin ingin keluar ?
@@ -174,7 +223,7 @@ export default function ProfilPage() {
               </button>
               <button
                 type="button"
-                onClick={() => router.push('/login')}
+                onClick={handleConfirmLogout}
                 className="w-full h-[42px] bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13px] rounded-lg transition cursor-pointer"
               >
                 Ya, Keluar

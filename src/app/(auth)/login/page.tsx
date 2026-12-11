@@ -4,14 +4,37 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff } from 'lucide-react';
+import { loginParticipant, saveParticipantSession } from '@/lib/api';
 
 export default function LoginPage() {
   const router = useRouter();
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    router.push('/');
+    setErrorMsg('');
+    setIsSubmitting(true);
+
+    try {
+      const res = await loginParticipant({
+        phone_number: phoneNumber.trim(),
+        password,
+      });
+      saveParticipantSession(res);
+      router.push('/');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Nomor telepon atau kata sandi salah'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -46,18 +69,26 @@ export default function LoginPage() {
             />
           </div>
 
-          <div className="text-center text-white mb-7">
+          <div className="text-center text-white mb-6">
             <h2 className="text-[18px] font-semibold">Selamat Datang</h2>
             <p className="text-[12px] text-white/95 mt-1">
               Masuk dan jelajahi produk asuransi SignalProtect.id
             </p>
           </div>
 
+          {errorMsg && (
+            <div className="mb-4 rounded-[10px] bg-red-500/20 border border-red-200/60 px-3.5 py-2.5 text-[12px] text-white text-center">
+              {errorMsg}
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Input 1: Nomor Telepon */}
             <div className="bg-white rounded-[10px] px-4 h-[52px] flex items-center shadow-xs">
               <input
                 type="tel"
+                value={phoneNumber}
+                onChange={(e) => setPhoneNumber(e.target.value)}
                 placeholder="Nomor Telepon"
                 required
                 className="w-full text-gray-900 placeholder:text-gray-400 text-[13.5px] focus:outline-none"
@@ -68,6 +99,8 @@ export default function LoginPage() {
             <div className="bg-white rounded-[10px] px-4 h-[52px] flex items-center justify-between shadow-xs">
               <input
                 type={showPass ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
                 placeholder="Kata Sandi"
                 required
                 className="w-full text-gray-900 placeholder:text-gray-400 text-[13.5px] focus:outline-none pr-2"
@@ -94,9 +127,10 @@ export default function LoginPage() {
             {/* Tombol Masuk */}
             <button
               type="submit"
-              className="w-full bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] h-[50px] rounded-[10px] shadow-sm transition active:scale-[0.99] cursor-pointer"
+              disabled={isSubmitting}
+              className="w-full bg-[#F5A623] hover:bg-[#e59819] disabled:opacity-60 text-white font-semibold text-[14px] h-[50px] rounded-[10px] shadow-sm transition active:scale-[0.99] cursor-pointer"
             >
-              Masuk
+              {isSubmitting ? 'Memproses...' : 'Masuk'}
             </button>
           </form>
         </div>

@@ -4,13 +4,30 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { CheckCircle2, FileText } from 'lucide-react';
+import {
+  resendParticipantOtp,
+  saveParticipantSession,
+  verifyParticipantOtp,
+} from '@/lib/api';
 
 export default function VerifyOtpPage() {
   const router = useRouter();
+  const [phoneNumber, setPhoneNumber] = useState('081312365478');
   const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const [timer, setTimer] = useState(58);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isVerifying, setIsVerifying] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const savedPhone = sessionStorage.getItem('pending_register_phone');
+      if (savedPhone) {
+        setPhoneNumber(savedPhone);
+      }
+    }
+  }, []);
 
   // Cek apakah semua 6 kotak OTP sudah terisi
   const isOtpComplete = otp.every((digit) => digit !== '');
@@ -56,10 +73,41 @@ export default function VerifyOtpPage() {
     inputRefs.current[nextIndex]?.focus();
   };
 
-  const handleVerify = (e: React.FormEvent) => {
+  const handleResend = async () => {
+    setErrorMsg('');
+    try {
+      await resendParticipantOtp({ phone_number: phoneNumber });
+      setTimer(58);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Gagal mengirim ulang OTP'
+      );
+    }
+  };
+
+  const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOtpComplete) return;
-    setShowSuccessModal(true);
+    if (!isOtpComplete || isVerifying) return;
+
+    setErrorMsg('');
+    setIsVerifying(true);
+    try {
+      const authRes = await verifyParticipantOtp({
+        phone_number: phoneNumber,
+        otp_code: otp.join(''),
+      });
+      saveParticipantSession(authRes);
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('pending_register_phone');
+      }
+      setShowSuccessModal(true);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Kode OTP tidak valid'
+      );
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const formatTime = (sec: number) => {
@@ -90,8 +138,14 @@ export default function VerifyOtpPage() {
             Kode OTP telah kami kirim ke nomor
           </p>
           <p className="text-[13px] font-medium text-white mt-1.5 mb-9">
-            081312365478
+            {phoneNumber}
           </p>
+
+          {errorMsg && (
+            <div className="w-full mb-5 rounded-[10px] bg-red-500/20 border border-red-200/60 px-3.5 py-2.5 text-[12px] text-white">
+              {errorMsg}
+            </div>
+          )}
 
           {/* 6 Kotak Input OTP Ungu Muda */}
           <div
@@ -135,7 +189,7 @@ export default function VerifyOtpPage() {
             <div className="flex flex-col items-center space-y-2.5 mt-1">
               <button
                 type="button"
-                onClick={() => setTimer(58)}
+                onClick={handleResend}
                 className="text-[13.5px] font-semibold text-[#F5A623] hover:underline cursor-pointer"
               >
                 Kirim Ulang
@@ -157,14 +211,14 @@ export default function VerifyOtpPage() {
         <div className="w-full pt-8">
           <button
             type="submit"
-            disabled={!isOtpComplete}
+            disabled={!isOtpComplete || isVerifying}
             className={`w-full h-[50px] rounded-[10px] font-semibold text-[14px] text-white transition ${
-              isOtpComplete
+              isOtpComplete && !isVerifying
                 ? 'bg-[#F5A623] hover:bg-[#e59819] shadow-md active:scale-[0.99] cursor-pointer'
                 : 'bg-[#DCDCDC] cursor-not-allowed'
             }`}
           >
-            Verifikasi
+            {isVerifying ? 'Memverifikasi...' : 'Verifikasi'}
           </button>
         </div>
       </form>
@@ -187,13 +241,13 @@ export default function VerifyOtpPage() {
             <div className="w-full space-y-3">
               <button
                 onClick={() => router.push('/profil')}
-                className="w-full bg-[#F5A623] hover:bg-[#e0961b] text-white font-semibold text-sm h-[50px] rounded-[10px] shadow-xs transition"
+                className="w-full bg-[#F5A623] hover:bg-[#e0961b] text-white font-semibold text-sm h-[50px] rounded-[10px] shadow-xs transition cursor-pointer"
               >
                 Lengkapi Data Diri
               </button>
               <button
                 onClick={() => router.push('/')}
-                className="w-full bg-[#FFF3E0] hover:bg-[#ffe8c2] text-[#F5A623] font-semibold text-sm h-[50px] rounded-[10px] transition"
+                className="w-full bg-[#FFF3E0] hover:bg-[#ffe8c2] text-[#F5A623] font-semibold text-sm h-[50px] rounded-[10px] transition cursor-pointer"
               >
                 Nanti Saja
               </button>
