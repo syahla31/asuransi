@@ -1,25 +1,35 @@
 'use client';
 
-import React, { useState, useRef, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, Suspense } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   ArrowLeft,
   Banknote,
   Camera,
   Check,
-  ChevronDown,
   ChevronRight,
   Download,
   ImagePlus,
   X,
 } from 'lucide-react';
-import { formatRupiah } from '@/lib/mockAccidentProducts';
+import {
+  getParticipantToken,
+  notifyParticipantUnauthorized,
+  uploadParticipantClaimDocument,
+  dataUrlToFile,
+} from '@/lib/api';
 import CustomDatePickerField from '@/components/CustomDatePickerField';
+import FilterDropdown from '@/components/FilterDropdown';
+
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
+).replace(/\/+$/, '');
 
 type ClaimTab = 'diproses' | 'selesai' | 'batal';
 
 interface ClaimRecord {
   id: string;
+  policyId?: string;
   tab: ClaimTab;
   claimNumber: string;
   productName: string;
@@ -33,6 +43,7 @@ interface ClaimRecord {
     | 'Pengajuan Klaim'
     | 'Menunggu Persetujuan'
     | 'Revisi Dokumen'
+    | 'REVISION_REQUIRED'
     | 'SPK Terbit'
     | 'SKHP Terbit'
     | 'Sedang Diperbaiki'
@@ -47,6 +58,8 @@ interface ClaimRecord {
     | 'Selesai';
   revisionReason?: string;
   revisionDocTitle?: string;
+  revisionDocId?: string;
+  revisedDocument?: string;
   rejectionReason?: string;
   submittedDate: string;
   submittedTimestamp: string;
@@ -81,227 +94,6 @@ interface ClaimRecord {
   insuredAddress: string;
 }
 
-const INITIAL_CLAIMS: ClaimRecord[] = [
-  {
-    id: 'clm-trv-sub-01',
-    tab: 'diproses',
-    claimNumber: '3847652736MJGYW',
-    productName: 'ACATravelling',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Perjalanan',
-    period: '5 Hari',
-    price: 5000,
-    claimStatus: 'Pengajuan Klaim',
-    submittedDate: '31 November 2025',
-    submittedTimestamp: '31 November 2025 17:23',
-    claimType: 'Kematian & Cacat Tetap',
-    compensationAmount: 'Rp 5.000.000',
-    recipient: {
-      name: 'Wahyu Nugroho',
-      bankAccount: 'BCA - 0312345698',
-    },
-    insuredName: 'Wahyu Nugroho',
-    insuredNik: '3272123654789654',
-    insuredPhone: '081325478965',
-    insuredEmail: 'wahyu@gmail.com',
-    insuredAddress: 'Jl. Krekot No 20, Sawah Besar, Jakarta Pusat, DKI Jakarta',
-  },
-  {
-    id: 'clm-batal-01',
-    tab: 'batal',
-    claimNumber: '3847652736MJGYW',
-    productName: 'ACATravelling',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Perjalanan',
-    period: '5 Hari',
-    price: 5000,
-    claimStatus: 'Klaim Dibatalkan',
-    submittedDate: '31 November 2025',
-    submittedTimestamp: '31 November 2025 17:23',
-    closedTimestamp: '31 November 2025 18:54',
-    claimType: 'Kematian & Cacat Tetap',
-    compensationAmount: 'Rp 5.000.000',
-    insuredName: 'Wahyu Nugroho',
-    insuredNik: '3272123654789654',
-    insuredPhone: '081325478965',
-    insuredEmail: 'wahyu@gmail.com',
-    insuredAddress: 'Jl. Krekot No 20, Sawah Besar, Jakarta Pusat, DKI Jakarta',
-  },
-  {
-    id: 'clm-ditolak-01',
-    tab: 'batal',
-    claimNumber: '3847652736MJGYW',
-    productName: 'ACATravelling',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Perjalanan',
-    period: '5 Hari',
-    price: 5000,
-    claimStatus: 'Klaim Ditolak',
-    rejectionReason: 'Kejadian termasuk dalam pengecualian polis',
-    submittedDate: '31 November 2025',
-    submittedTimestamp: '31 November 2025 17:23',
-    verificationTimestamp: '1 Desember 2025 14:00',
-    closedTimestamp: '4 Desember 2025 12:54',
-    claimType: 'Kematian & Cacat Tetap',
-    compensationAmount: 'Rp 5.000.000',
-    insuredName: 'Wahyu Nugroho',
-    insuredNik: '3272123654789654',
-    insuredPhone: '081325478965',
-    insuredEmail: 'wahyu@gmail.com',
-    insuredAddress: 'Jl. Krekot No 20, Sawah Besar, Jakarta Pusat, DKI Jakarta',
-  },
-  {
-    id: 'clm-trv-done-01',
-    tab: 'selesai',
-    claimNumber: '3847652736MJGYW',
-    productName: 'ACATravelling',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Perjalanan',
-    period: '5 Hari',
-    price: 5000,
-    claimStatus: 'Santunan Dibayar',
-    submittedDate: '31 November 2025',
-    submittedTimestamp: '31 November 2025 17:23',
-    revisionTimestamp: '4 Desember 2025 12:54',
-    paymentTimestamp: '5 Desember 2025 16:04',
-    completedTimestamp: '6 Desember 2025 11:00',
-    claimType: 'Kematian & Cacat Tetap',
-    compensationAmount: 'Rp 5.000.000',
-    disbursedAmount: 'Rp 5.000.000',
-    recipient: {
-      name: 'Wahyu Nugroho',
-      bankAccount: 'BCA - 0312345698',
-    },
-    insuredName: 'Wahyu Nugroho',
-    insuredNik: '3272123654789654',
-    insuredPhone: '081325478965',
-    insuredEmail: 'wahyu@gmail.com',
-    insuredAddress: 'Jl. Krekot No 20, Sawah Besar, Jakarta Pusat, DKI Jakarta',
-  },
-  {
-    id: 'clm-veh-repair-done-01',
-    tab: 'selesai',
-    claimNumber: '3847652736MJGYW',
-    productName: 'Otomate Solitaire',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Kendaraan',
-    period: '1 Tahun',
-    coverageType: 'All Risk',
-    price: 6820000,
-    claimStatus: 'Perbaikan Selesai',
-    submittedDate: '6 Agustus 2026',
-    submittedTimestamp: '31 November 2025 17:23',
-    revisionTimestamp: '4 Desember 2025 12:54',
-    spkTimestamp: '5 Desember 2025 16:04',
-    repairTimestamp: '5 Desember 2025 16:04',
-    completedTimestamp: '8 Desember 2025 16:04',
-    lossCause: 'Kecelakaan',
-    otherImpacts: 'Tidak Ada',
-    claimType: 'Kerusakan Sebagian pada Kendaraan',
-    replacementMethod: 'Perbaikan Kendaraan',
-    recipient: {
-      name: 'Wahyu Nugroho',
-      bankAccount: 'BCA - 0312345698',
-    },
-    insuredName: 'Wahyu Nugroho',
-    insuredNik: '3272123654789654',
-    insuredPhone: '081325478965',
-    insuredEmail: 'wahyu@gmail.com',
-    insuredAddress: 'Jl. Krekot No 20, Sawah Besar, Jakarta Pusat, DKI Jakarta',
-  },
-  {
-    id: 'clm-trv-pay-01',
-    tab: 'diproses',
-    claimNumber: '3847652736MJGYW',
-    productName: 'ACATravelling',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Perjalanan',
-    period: '5 Hari',
-    price: 5000,
-    claimStatus: 'Proses Pembayaran',
-    submittedDate: '31 November 2025',
-    submittedTimestamp: '31 November 2025 17:23',
-    revisionTimestamp: '4 Desember 2025 12:54',
-    paymentTimestamp: '4 Desember 2025 16:04',
-    claimType: 'Kematian & Cacat Tetap',
-    compensationAmount: 'Rp 5.000.000',
-    disbursedAmount: 'Rp 5.000.000',
-    recipient: {
-      name: 'Wahyu Nugroho',
-      bankAccount: 'BCA - 0312345698',
-    },
-    insuredName: 'Wahyu Nugroho',
-    insuredNik: '3272123654789654',
-    insuredPhone: '081325478965',
-    insuredEmail: 'wahyu@gmail.com',
-    insuredAddress: 'Jl. Krekot No 20, Sawah Besar, Jakarta Pusat, DKI Jakarta',
-  },
-  {
-    id: 'clm-veh-spk-01',
-    tab: 'diproses',
-    claimNumber: '3847652736MJGYW',
-    productName: 'Otomate Solitaire',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Kendaraan',
-    period: '1 Tahun',
-    coverageType: 'All Risk',
-    price: 6820000,
-    claimStatus: 'SPK Terbit',
-    submittedDate: '6 Agustus 2026',
-    submittedTimestamp: '31 November 2025 17:23',
-    revisionTimestamp: '4 Desember 2025 12:54',
-    spkTimestamp: '5 Desember 2025 16:04',
-    lossCause: 'Kecelakaan',
-    otherImpacts: 'Tidak Ada',
-    claimType: 'Kerusakan Sebagian pada Kendaraan',
-    replacementMethod: 'Perbaikan Kendaraan',
-    recipient: {
-      name: 'Wahyu Nugroho',
-      bankAccount: 'BCA - 0312345698',
-    },
-    insuredName: 'Wahyu Nugroho',
-    insuredNik: '3272123654789654',
-    insuredPhone: '081325478965',
-    insuredEmail: 'wahyu@gmail.com',
-    insuredAddress: 'Jl. Krekot No 20, Sawah Besar, Jakarta Pusat, DKI Jakarta',
-  },
-  {
-    id: 'clm-trv-rev-01',
-    tab: 'diproses',
-    claimNumber: '3847652736MJGYW',
-    productName: 'ACATravelling',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Perjalanan',
-    period: '5 Hari',
-    price: 5000,
-    claimStatus: 'Revisi Dokumen',
-    revisionReason: 'Dokumen Buram',
-    revisionDocTitle: 'Kwitansi Tagihan Dokter/Rumah Sakit',
-    submittedDate: '31 November 2025',
-    submittedTimestamp: '31 November 2025 17:23',
-    revisionTimestamp: '4 Desember 2025 12:54',
-    claimType: 'Biaya-biaya Medis (akibat sakit/kecelakaan)',
-    compensationAmount: 'Rp 5.500.000',
-    recipient: {
-      name: 'Wahyu Nugroho',
-      bankAccount: 'BCA - 0312345698',
-    },
-    insuredName: 'Wahyu Nugroho',
-    insuredNik: '3272123654789654',
-    insuredPhone: '081325478965',
-    insuredEmail: 'wahyu@gmail.com',
-    insuredAddress: 'Jl. Krekot No 20, Sawah Besar, Jakarta Pusat, DKI Jakarta',
-  },
-];
-
 const REPAIR_TERMS_STEPS = [
   'Unduh SPK.',
   'Bawa kendaraan Anda ke bengkel yang ditunjuk oleh pihak asuransi yang tertera pada Surat Perintah Kerja (SPK).',
@@ -309,6 +101,24 @@ const REPAIR_TERMS_STEPS = [
   'Konfirmasi melalui aplikasi Proteksi Online apabila kendaraan Anda sudah dibawa dan mulai diperbaiki oleh pihak bengkel.',
   'Konfirmasi melalui aplikasi Proteksi Online apabila perbaikan kendaraan sudah selesai.',
 ];
+
+function formatRupiah(amount: number): string {
+  return 'Rp ' + Math.round(amount || 0).toLocaleString('id-ID');
+}
+
+function normalizeCategoryLabel(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  return /^asuransi\s+/i.test(s) ? s : `Asuransi ${s}`;
+}
+
+function normalizeClaimStatus(
+  raw?: string
+): ClaimRecord['claimStatus'] {
+  const s = (raw || '').trim();
+  if (s === 'REVISION_REQUIRED') return 'Revisi Dokumen';
+  return (s || 'Pengajuan Klaim') as ClaimRecord['claimStatus'];
+}
 
 function generateReceiptPreviewSvg(label: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="440" height="320" viewBox="0 0 440 320">
@@ -347,10 +157,30 @@ function isClosedStatus(status: ClaimRecord['claimStatus']): boolean {
   );
 }
 
+function dataUrlToUploadFile(dataUrl: string, baseName: string): File {
+  const safeBase = (baseName || 'dokumen-revisi')
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'dokumen-revisi';
+
+  if (dataUrl.startsWith('data:image/svg+xml;utf8,')) {
+    const svgText = decodeURIComponent(
+      dataUrl.slice('data:image/svg+xml;utf8,'.length)
+    );
+    return new File([svgText], `${safeBase}.svg`, { type: 'image/svg+xml' });
+  }
+
+  return dataUrlToFile(dataUrl, `${safeBase}.jpg`);
+}
+
 function TrackingStatusKlaimContent() {
   const router = useRouter();
 
-  const [claims, setClaims] = useState<ClaimRecord[]>(INITIAL_CLAIMS);
+  const [claims, setClaims] = useState<ClaimRecord[]>([]);
+  const [dbCategories, setDbCategories] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+
   const [activeTab, setActiveTab] = useState<ClaimTab>('diproses');
   const [statusFilter, setStatusFilter] = useState<string>('Semua');
   const [typeFilter, setTypeFilter] = useState<string>('Semua');
@@ -371,6 +201,7 @@ function TrackingStatusKlaimContent() {
   >('none');
 
   const [revisedPreview, setRevisedPreview] = useState<string | null>(null);
+  const [revisedFile, setRevisedFile] = useState<File | null>(null);
   const [revisionAgreed, setRevisionAgreed] = useState(false);
   const [reviseModalState, setReviseModalState] = useState<
     'none' | 'confirm' | 'success'
@@ -393,14 +224,170 @@ function TrackingStatusKlaimContent() {
   const [cameraContext, setCameraContext] = useState<
     null | 'revision' | 'workshop' | 'delivery_proof'
   >(null);
-  const [cameraTempPreview, setCameraTempPreview] = useState<string | null>(
-    null
-  );
+  const [cameraTempPreview, setCameraTempPreview] = useState<string | null>(null);
+  const [cameraTempFile, setCameraTempFile] = useState<File | null>(null);
 
   const galleryInputRef = useRef<HTMLInputElement>(null);
 
-  const selectedClaim =
-    claims.find((c) => c.id === selectedClaimId) || null;
+  const loadClaims = useCallback(async (signal?: AbortSignal) => {
+    const token = getParticipantToken();
+    if (!token || !API_BASE) {
+      setClaims([]);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/claims`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+        signal,
+      });
+      if (res.status === 401) {
+        notifyParticipantUnauthorized('session_expired', token);
+        setClaims([]);
+        return;
+      }
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(payload?.message || 'Gagal memuat klaim');
+      }
+      const rawList: ClaimRecord[] = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.data)
+        ? payload.data
+        : [];
+      const normalized = rawList.map((row) => {
+        const mappedStatus = normalizeClaimStatus(row.claimStatus);
+        const isRev = mappedStatus === 'Revisi Dokumen';
+        const isDone =
+          mappedStatus === 'Klaim Selesai' ||
+          mappedStatus === 'Perbaikan Selesai' ||
+          mappedStatus === 'Santunan Dibayar' ||
+          mappedStatus === 'Selesai';
+        return {
+          ...row,
+          tab: isDone
+            ? ('selesai' as const)
+            : isRev
+            ? ('diproses' as const)
+            : row.tab || ('diproses' as const),
+          claimStatus:
+            isDone && mappedStatus === 'Selesai' ? 'Klaim Selesai' : mappedStatus,
+          categoryLabel: normalizeCategoryLabel(row.categoryLabel || ''),
+        };
+      });
+      if (!signal?.aborted) {
+        setClaims(normalized);
+      }
+    } catch {
+      if (!signal?.aborted) {
+        setClaims([]);
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const token = getParticipantToken();
+    if (!token || !API_BASE) {
+      setClaims([]);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+
+    void loadClaims(controller.signal).finally(() => {
+      clearTimeout(timer);
+    });
+
+    fetch(`${API_BASE}/api/v1/categories`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (res.status === 401) {
+          notifyParticipantUnauthorized('session_expired', token);
+          return null;
+        }
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) return null;
+        return payload;
+      })
+      .then((payload) => {
+        if (!active || !payload) return;
+        const rows = Array.isArray(payload?.data) ? payload.data : [];
+        const names = rows
+          .map((r: { category_name?: string; name?: string }) =>
+            normalizeCategoryLabel(r.category_name || r.name || '')
+          )
+          .filter(Boolean);
+        if (names.length > 0) {
+          setDbCategories(Array.from(new Set(names)));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [loadClaims]);
+
+  const selectedClaim = claims.find((c) => c.id === selectedClaimId) || null;
+
+  const typeOptions = useMemo(() => {
+    const merged = new Set<string>([
+      ...dbCategories,
+      ...claims.map((c) => c.categoryLabel).filter(Boolean),
+    ]);
+    return [
+      { value: 'Semua', label: 'Semua Tipe' },
+      ...Array.from(merged).map((cat) => ({ value: cat, label: cat })),
+    ];
+  }, [dbCategories, claims]);
+
+  const statusOptions = useMemo(() => {
+    const baseByTab: Record<ClaimTab, string[]> = {
+      diproses: [
+        'Pengajuan Klaim',
+        'Menunggu Persetujuan',
+        'Revisi Dokumen',
+        'SPK Terbit',
+        'SKHP Terbit',
+        'Sedang Diperbaiki',
+        'Dokumen Dikirim',
+        'Proses Pembayaran',
+      ],
+      selesai: [
+        'Santunan Dibayar',
+        'Perbaikan Selesai',
+        'Klaim Selesai',
+        'Selesai',
+      ],
+      batal: ['Klaim Dibatalkan', 'Klaim Ditolak', 'Dibatalkan'],
+    };
+
+    const dynamicStatuses = claims
+      .filter((c) => c.tab === activeTab)
+      .map((c) => c.claimStatus)
+      .filter(Boolean);
+
+    const merged = new Set<string>([...baseByTab[activeTab], ...dynamicStatuses]);
+    return [
+      { value: 'Semua', label: 'Status' },
+      ...Array.from(merged).map((st) => ({ value: st, label: st })),
+    ];
+  }, [claims, activeTab]);
 
   const filteredClaims = claims.filter((item) => {
     const matchTab = item.tab === activeTab;
@@ -411,8 +398,42 @@ function TrackingStatusKlaimContent() {
     return matchTab && matchStatus && matchType;
   });
 
-  const handleConfirmCancelClaim = () => {
+  const postClaimAction = async (
+    path: string,
+    body?: Record<string, unknown>
+  ) => {
+    const token = getParticipantToken();
+    if (!token || !API_BASE || !selectedClaim) return null;
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/claims/${encodeURIComponent(selectedClaim.id)}${path}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data?.message || 'Gagal memproses aksi klaim');
+        return null;
+      }
+      return data;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmCancelClaim = async () => {
     if (!selectedClaim) return;
+    const data = await postClaimAction('/cancel');
+    if (!data) return;
+
     setClaims((prev) =>
       prev.map((c) =>
         c.id === selectedClaim.id
@@ -420,7 +441,7 @@ function TrackingStatusKlaimContent() {
               ...c,
               tab: 'batal',
               claimStatus: 'Klaim Dibatalkan',
-              closedTimestamp: '31 November 2025 18:54',
+              closedTimestamp: data?.closedTimestamp || c.closedTimestamp,
             }
           : c
       )
@@ -428,24 +449,90 @@ function TrackingStatusKlaimContent() {
     setCancelModalState('success');
   };
 
-  const handleConfirmSubmitRevision = () => {
-    if (!selectedClaim) return;
-    setClaims((prev) =>
-      prev.map((c) =>
-        c.id === selectedClaim.id
-          ? {
-              ...c,
-              claimStatus: 'Pengajuan Klaim',
-              revisionReason: undefined,
-            }
-          : c
-      )
-    );
-    setReviseModalState('success');
+  const handleConfirmSubmitRevision = async () => {
+    if (!selectedClaim || (!revisedFile && !revisedPreview)) return;
+
+    const docLabel =
+      selectedClaim.revisionDocTitle ||
+      selectedClaim.revisionDocId ||
+      'dokumen-revisi';
+
+    setSubmitting(true);
+    try {
+      const fileToUpload =
+        revisedFile ||
+        dataUrlToUploadFile(revisedPreview || '', docLabel);
+
+      const uploaded = await uploadParticipantClaimDocument({
+        file: fileToUpload,
+        fileName: fileToUpload.name || `${docLabel}.jpg`,
+        label: docLabel,
+        folder: 'claims/documents',
+      });
+
+      if (!uploaded?.object_key) {
+        throw new Error('Gagal mendapatkan lokasi dokumen hasil unggah');
+      }
+
+      const token = getParticipantToken();
+      if (!token || !API_BASE) {
+        throw new Error('Sesi peserta tidak valid');
+      }
+
+      const res = await fetch(
+        `${API_BASE}/api/v1/claims/${encodeURIComponent(selectedClaim.id)}/revise`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            document_key: uploaded.object_key,
+            document_preview: uploaded.object_key,
+            revision_doc_id: selectedClaim.revisionDocId || '',
+            revision_doc_title: selectedClaim.revisionDocTitle || '',
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.message || 'Gagal mengirim dokumen revisi');
+      }
+
+      setClaims((prev) =>
+        prev.map((c) =>
+          c.id === selectedClaim.id
+            ? {
+                ...c,
+                claimStatus: 'Pengajuan Klaim',
+                revisionReason: undefined,
+                revisionDocTitle: undefined,
+                revisionDocId: undefined,
+                revisedDocument: uploaded.object_key,
+              }
+            : c
+        )
+      );
+      await loadClaims();
+      setReviseModalState('success');
+    } catch (err) {
+      alert(
+        err instanceof Error ? err.message : 'Gagal mengirim dokumen revisi'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleConfirmStartRepair = () => {
+  const handleConfirmStartRepair = async () => {
     if (!selectedClaim) return;
+    const data = await postClaimAction('/repair-start', {
+      start_date: repairStartDate,
+      photos: workshopPhotos,
+    });
+    if (!data) return;
+
     setClaims((prev) =>
       prev.map((c) =>
         c.id === selectedClaim.id
@@ -454,6 +541,7 @@ function TrackingStatusKlaimContent() {
               claimStatus: 'Sedang Diperbaiki',
               repairStartDate,
               workshopPhotos,
+              repairTimestamp: data?.repairTimestamp || c.repairTimestamp,
             }
           : c
       )
@@ -462,8 +550,11 @@ function TrackingStatusKlaimContent() {
     setRepairSavedToast(true);
   };
 
-  const handleConfirmFinishRepair = () => {
+  const handleConfirmFinishRepair = async () => {
     if (!selectedClaim) return;
+    const data = await postClaimAction('/repair-finish');
+    if (!data) return;
+
     setClaims((prev) =>
       prev.map((c) =>
         c.id === selectedClaim.id
@@ -471,7 +562,8 @@ function TrackingStatusKlaimContent() {
               ...c,
               tab: 'selesai',
               claimStatus: 'Perbaikan Selesai',
-              completedTimestamp: '8 Desember 2025 16:04',
+              completedTimestamp:
+                data?.completedTimestamp || c.completedTimestamp,
             }
           : c
       )
@@ -479,8 +571,15 @@ function TrackingStatusKlaimContent() {
     setFinishRepairModal('success');
   };
 
-  const handleConfirmDeliverySubmit = () => {
+  const handleConfirmDeliverySubmit = async () => {
     if (!selectedClaim) return;
+    const data = await postClaimAction('/delivery-confirm', {
+      delivery_date: deliveryDate,
+      tracking_number: trackingNumber,
+      photos: deliveryProofPhotos,
+    });
+    if (!data) return;
+
     setClaims((prev) =>
       prev.map((c) =>
         c.id === selectedClaim.id
@@ -508,7 +607,9 @@ function TrackingStatusKlaimContent() {
         : docType === 'BUKTI-PEMBAYARAN'
         ? 'BUKTI PEMBAYARAN SANTUNAN KLAIM — ACA ASURANSI'
         : docType === 'SURAT-PENOLAKAN'
-        ? `SURAT PENOLAKAN KLAIM — ACA ASURANSI\nAlasan Penolakan: ${claim.rejectionReason || 'Kejadian termasuk dalam pengecualian polis'}`
+        ? `SURAT PENOLAKAN KLAIM — ACA ASURANSI\nAlasan Penolakan: ${
+            claim.rejectionReason || 'Kejadian termasuk dalam pengecualian polis'
+          }`
         : 'SURAT PERINTAH KERJA (SPK) — ACA ASURANSI';
     const content = `${label}\nNomor Klaim: ${claim.claimNumber}\nProduk: ${claim.productName}\nJenis Klaim: ${claim.claimType}`;
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -553,6 +654,7 @@ function TrackingStatusKlaimContent() {
             onClick={() => {
               setCameraContext(null);
               setCameraTempPreview(null);
+              setCameraTempFile(null);
             }}
             className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
           >
@@ -590,7 +692,9 @@ function TrackingStatusKlaimContent() {
                 accept="image/*"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
+                  e.target.value = '';
                   if (!file) return;
+                  setCameraTempFile(file);
                   const reader = new FileReader();
                   reader.onload = () => {
                     if (typeof reader.result === 'string') {
@@ -610,7 +714,10 @@ function TrackingStatusKlaimContent() {
             <div className="max-w-md mx-auto flex items-center justify-between px-4">
               <button
                 type="button"
-                onClick={() => setCameraTempPreview(null)}
+                onClick={() => {
+                  setCameraTempPreview(null);
+                  setCameraTempFile(null);
+                }}
                 className="text-[15px] font-medium text-white hover:opacity-80 cursor-pointer"
               >
                 Ambil Ulang
@@ -619,20 +726,16 @@ function TrackingStatusKlaimContent() {
                 type="button"
                 onClick={() => {
                   if (isDeliveryProof) {
-                    setDeliveryProofPhotos((prev) => [
-                      ...prev,
-                      cameraTempPreview,
-                    ]);
+                    setDeliveryProofPhotos((prev) => [...prev, cameraTempPreview]);
                   } else if (isWorkshop) {
-                    setWorkshopPhotos((prev) => [
-                      ...prev,
-                      cameraTempPreview,
-                    ]);
+                    setWorkshopPhotos((prev) => [...prev, cameraTempPreview]);
                   } else {
                     setRevisedPreview(cameraTempPreview);
+                    setRevisedFile(cameraTempFile);
                   }
                   setCameraContext(null);
                   setCameraTempPreview(null);
+                  setCameraTempFile(null);
                 }}
                 className="text-[15px] font-semibold text-white hover:opacity-80 cursor-pointer"
               >
@@ -646,7 +749,10 @@ function TrackingStatusKlaimContent() {
               </p>
               <button
                 type="button"
-                onClick={() => setCameraTempPreview(samplePreview)}
+                onClick={() => {
+                  setCameraTempFile(null);
+                  setCameraTempPreview(samplePreview);
+                }}
                 aria-label="Ambil Foto"
                 className="w-16 h-16 rounded-full border-2 border-white p-1 flex items-center justify-center hover:scale-105 active:scale-95 transition cursor-pointer"
               >
@@ -695,9 +801,7 @@ function TrackingStatusKlaimContent() {
 
                   <button
                     type="button"
-                    onClick={() =>
-                      handleDownloadDocument('SKHP', selectedClaim)
-                    }
+                    onClick={() => handleDownloadDocument('SKHP', selectedClaim)}
                     className="px-3.5 h-8 rounded-lg bg-[#FCEBF3] hover:bg-[#f9dce9] text-[#D81B60] font-semibold text-[11.5px] inline-flex items-center gap-1.5 shrink-0 transition cursor-pointer"
                   >
                     <span>Unduh Disini</span>
@@ -843,11 +947,7 @@ function TrackingStatusKlaimContent() {
                       }
                       aria-label="Hapus Bukti Pengiriman"
                       className="w-5 h-5 rounded-full bg-[#D32F2F] text-white flex items-center justify-center cursor-pointer"
-                      style={{
-                        position: 'absolute',
-                        top: '6px',
-                        right: '6px',
-                      }}
+                      style={{ position: 'absolute', top: '6px', right: '6px' }}
                     >
                       <X size={11} strokeWidth={3} />
                     </button>
@@ -886,7 +986,7 @@ function TrackingStatusKlaimContent() {
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-6">
           <button
             type="button"
-            disabled={!canSaveDelivery}
+            disabled={!canSaveDelivery || submitting}
             onClick={() => setDeliveryConfirmModal(true)}
             className={`w-full h-[48px] rounded-xl font-semibold text-[14.5px] text-white transition cursor-pointer ${
               canSaveDelivery
@@ -906,15 +1006,12 @@ function TrackingStatusKlaimContent() {
                   ?
                 </span>
               </div>
-
               <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
                 Konfirmasi
               </h3>
-
               <p className="text-[12.5px] text-gray-700 leading-relaxed mb-6">
                 Kirim Bukti Pengiriman Dokumen?
               </p>
-
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -925,10 +1022,11 @@ function TrackingStatusKlaimContent() {
                 </button>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={handleConfirmDeliverySubmit}
                   className="h-[42px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] transition cursor-pointer"
                 >
-                  Ya, Kirim
+                  {submitting ? 'Memproses...' : 'Ya, Kirim'}
                 </button>
               </div>
             </div>
@@ -1024,9 +1122,7 @@ function TrackingStatusKlaimContent() {
   }
 
   if (selectedClaim && subDetailView === 'repair_form') {
-    const canSaveRepair = Boolean(
-      repairStartDate && workshopPhotos.length > 0
-    );
+    const canSaveRepair = Boolean(repairStartDate && workshopPhotos.length > 0);
     const showLockedSlot = workshopPhotos.length > 0;
 
     return (
@@ -1081,11 +1177,7 @@ function TrackingStatusKlaimContent() {
                       }
                       aria-label="Hapus Foto"
                       className="w-5 h-5 rounded-full bg-[#D32F2F] text-white flex items-center justify-center cursor-pointer"
-                      style={{
-                        position: 'absolute',
-                        top: '6px',
-                        right: '6px',
-                      }}
+                      style={{ position: 'absolute', top: '6px', right: '6px' }}
                     >
                       <X size={11} strokeWidth={3} />
                     </button>
@@ -1124,7 +1216,7 @@ function TrackingStatusKlaimContent() {
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-6">
           <button
             type="button"
-            disabled={!canSaveRepair}
+            disabled={!canSaveRepair || submitting}
             onClick={() => setRepairConfirmModal(true)}
             className={`w-full h-[48px] rounded-xl font-semibold text-[14.5px] text-white transition cursor-pointer ${
               canSaveRepair
@@ -1144,15 +1236,12 @@ function TrackingStatusKlaimContent() {
                   ?
                 </span>
               </div>
-
               <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
                 Konfirmasi
               </h3>
-
               <p className="text-[12.5px] text-gray-700 leading-relaxed mb-6">
                 Kirim Bukti Perbaikan Kendaraan?
               </p>
-
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -1163,10 +1252,11 @@ function TrackingStatusKlaimContent() {
                 </button>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={handleConfirmStartRepair}
                   className="h-[42px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] transition cursor-pointer"
                 >
-                  Ya, Kirim
+                  {submitting ? 'Memproses...' : 'Ya, Kirim'}
                 </button>
               </div>
             </div>
@@ -1248,9 +1338,14 @@ function TrackingStatusKlaimContent() {
             </p>
 
             <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-              <h3 className="text-[13.5px] font-semibold text-gray-900 mb-3 leading-snug">
+              <h3 className="text-[13.5px] font-semibold text-gray-900 mb-1 leading-snug">
                 {docTitle}
               </h3>
+              {selectedClaim.revisionReason && (
+                <p className="text-[12px] text-[#C62828] bg-[#FFF5F5] border border-[#FBCFE8] rounded-lg px-3 py-2 mb-3">
+                  Catatan Revisi: {selectedClaim.revisionReason}
+                </p>
+              )}
 
               {revisedPreview ? (
                 <div className="relative inline-block">
@@ -1261,7 +1356,10 @@ function TrackingStatusKlaimContent() {
                   />
                   <button
                     type="button"
-                    onClick={() => setRevisedPreview(null)}
+                    onClick={() => {
+                      setRevisedPreview(null);
+                      setRevisedFile(null);
+                    }}
                     className="w-5 h-5 rounded-full bg-[#FCEBF3] text-[#D81B60] flex items-center justify-center shadow-2xs cursor-pointer"
                     style={{ position: 'absolute', top: '-6px', right: '-6px' }}
                   >
@@ -1273,6 +1371,7 @@ function TrackingStatusKlaimContent() {
                   type="button"
                   onClick={() => {
                     setCameraTempPreview(null);
+                    setCameraTempFile(null);
                     setCameraContext('revision');
                   }}
                   className="w-full h-[50px] rounded-xl bg-[#FFF6E5] hover:bg-[#ffefd1] border border-[#F5A623]/40 px-4 flex items-center justify-between transition cursor-pointer"
@@ -1314,7 +1413,7 @@ function TrackingStatusKlaimContent() {
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-6">
           <button
             type="button"
-            disabled={!canSubmitRevision}
+            disabled={!canSubmitRevision || submitting}
             onClick={() => setReviseModalState('confirm')}
             className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white transition cursor-pointer ${
               canSubmitRevision
@@ -1334,11 +1433,9 @@ function TrackingStatusKlaimContent() {
                   ?
                 </span>
               </div>
-
               <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
                 Kirim Dokumen
               </h3>
-
               <p className="text-[12.5px] text-gray-700 leading-relaxed">
                 Pastikan data yang diunggah sudah benar.
               </p>
@@ -1347,7 +1444,6 @@ function TrackingStatusKlaimContent() {
                 <br />
                 pengiriman dokumen?
               </p>
-
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
@@ -1358,10 +1454,11 @@ function TrackingStatusKlaimContent() {
                 </button>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={handleConfirmSubmitRevision}
                   className="h-[42px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] transition cursor-pointer"
                 >
-                  Ya, Lanjutkan
+                  {submitting ? 'Memproses...' : 'Ya, Lanjutkan'}
                 </button>
               </div>
             </div>
@@ -1374,22 +1471,20 @@ function TrackingStatusKlaimContent() {
               <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
                 <Check size={30} className="text-[#F5A623]" strokeWidth={2.8} />
               </div>
-
               <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
                 Dokumen Terkirim
               </h3>
-
               <p className="text-[12.5px] text-gray-700 leading-relaxed mb-6">
                 Pihak Asuransi akan segera memeriksa
                 <br />
                 pengajuan klaim Anda.
               </p>
-
               <button
                 type="button"
                 onClick={() => {
                   setReviseModalState('none');
                   setRevisedPreview(null);
+                  setRevisedFile(null);
                   setRevisionAgreed(false);
                   setSubDetailView('main');
                 }}
@@ -1422,12 +1517,7 @@ function TrackingStatusKlaimContent() {
         selectedClaim.claimStatus === 'Sedang Diperbaiki' ||
         selectedClaim.claimStatus === 'SPK Terbit' ||
         selectedClaim.claimStatus === 'Perbaikan Selesai');
-    const isPaymentFlow =
-      !isClosed &&
-      !isRepairFlow &&
-      (selectedClaim.claimStatus === 'Proses Pembayaran' ||
-        isCompleted);
-
+    const isPaymentFlow = !isClosed && !isRepairFlow && isCompleted;
     const isVehicleClaim = selectedClaim.categoryLabel === 'Asuransi Kendaraan';
 
     const bannerText = isRejected
@@ -1440,13 +1530,13 @@ function TrackingStatusKlaimContent() {
       ? isRepairFlow
         ? 'Perbaikan Kendaraan Anda sudah Selesai'
         : 'Pembayaran Santunan Asuransi Anda sudah selesai'
-      : isPaymentFlow
+      : selectedClaim.claimStatus === 'Proses Pembayaran'
       ? 'Pembayaran santunan sedang diproses.'
       : selectedClaim.claimStatus === 'SKHP Terbit' ||
         selectedClaim.claimStatus === 'Dokumen Dikirim'
       ? 'Klaim Anda diterima dan SKHP berhasil terbit. Harap segera mengirimkan dokumen fisik yang tertera pada SKHP.'
       : selectedClaim.claimStatus === 'Sedang Diperbaiki'
-      ? 'Kendaraan Anda sedang diperbaiki oleh pihak bengkel. Lakukan konfirmasi apabila kendaraan Anda sudah selesai diperbaiki kendaraan.'
+      ? 'Kendaraan Anda sedang diperbaiki oleh pihak bengkel.'
       : selectedClaim.claimStatus === 'SPK Terbit'
       ? 'Klaim Anda diterima dan SPK berhasil terbit'
       : 'Pengajuan Klaim Anda sedang dalam proses';
@@ -1484,55 +1574,12 @@ function TrackingStatusKlaimContent() {
         </div>
 
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4 space-y-3">
-          {!isVehicleClaim && (
-            <h2 className="text-[13.5px] font-bold text-gray-900">
-              Jenis Klaim
-            </h2>
-          )}
-
           <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
             <p className="text-[11.5px] text-gray-400">Jenis Klaim</p>
             <p className="text-[13.5px] font-semibold text-gray-900 mt-1">
               {selectedClaim.claimType}
             </p>
           </div>
-
-          {selectedClaim.lossCause && (
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-2.5">
-              <div>
-                <p className="text-[11px] text-gray-400">
-                  Penyebab Utama Kerugian
-                </p>
-                <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                  {selectedClaim.lossCause}
-                </p>
-              </div>
-              <div>
-                <p className="text-[11px] text-gray-400">
-                  Dampak Kerugian Lainnya
-                </p>
-                <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                  {selectedClaim.otherImpacts || 'Tidak Ada'}
-                </p>
-              </div>
-              {selectedClaim.replacementMethod && (
-                <div>
-                  <p className="text-[11px] text-gray-400">
-                    Metode Penggantian
-                  </p>
-                  <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                    {selectedClaim.replacementMethod}
-                  </p>
-                </div>
-              )}
-            </div>
-          )}
-
-          {!isVehicleClaim && (
-            <h2 className="text-[13.5px] font-bold text-gray-900 pt-1">
-              Detail Klaim
-            </h2>
-          )}
 
           <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-3.5">
             <div>
@@ -1543,174 +1590,92 @@ function TrackingStatusKlaimContent() {
             </div>
 
             <div className="pt-2 border-t border-gray-100 space-y-3">
-              <div className="flex items-start gap-3">
-                <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                  <Check size={13} strokeWidth={3} />
-                </span>
-                <div>
-                  <p className="text-[13px] font-bold text-gray-900">
-                    Pengajuan Klaim
-                  </p>
-                  <p className="text-[11.5px] text-gray-400 mt-0.5">
-                    {selectedClaim.submittedTimestamp}
-                  </p>
-                </div>
-              </div>
-
-              {isRejected && (
-                <div className="flex items-start gap-3">
-                  <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                    <Check size={13} strokeWidth={3} />
-                  </span>
-                  <div>
-                    <p className="text-[13px] font-bold text-gray-900">
-                      Verifikasi Dokumen
-                    </p>
-                    <p className="text-[11.5px] text-gray-400 mt-0.5">
-                      {selectedClaim.verificationTimestamp ||
-                        '1 Desember 2025 14:00'}
-                    </p>
-                  </div>
-                </div>
+              <TimelineStep
+                label="Pengajuan Klaim"
+                timestamp={selectedClaim.submittedTimestamp}
+                state="ok"
+              />
+              {selectedClaim.verificationTimestamp && (
+                <TimelineStep
+                  label="Verifikasi Dokumen"
+                  timestamp={selectedClaim.verificationTimestamp}
+                  state="ok"
+                />
               )}
-
-              {isClosed && (
-                <div className="flex items-start gap-3">
-                  <span className="w-6 h-6 rounded-full bg-[#F8BBD0] text-[#D32F2F] flex items-center justify-center shrink-0 mt-0.5">
-                    <X size={13} strokeWidth={2.8} />
-                  </span>
-                  <div>
-                    <p className="text-[13px] font-bold text-gray-900">
-                      {isRejected ? 'Klaim Ditolak' : 'Klaim Dibatalkan'}
-                    </p>
-                    <p className="text-[11.5px] text-gray-400 mt-0.5">
-                      {selectedClaim.closedTimestamp ||
-                        '31 November 2025 18:54'}
-                    </p>
-                  </div>
-                </div>
+              {selectedClaim.revisionTimestamp && (
+                <TimelineStep
+                  label="Revisi Dokumen"
+                  timestamp={selectedClaim.revisionTimestamp}
+                  state="ok"
+                />
               )}
-
-              {!isClosed && (isRevision || isRepairFlow || isPaymentFlow) && (
-                <div className="flex items-start gap-3">
-                  <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                    <Check size={13} strokeWidth={3} />
-                  </span>
-                  <div>
-                    <p className="text-[13px] font-bold text-gray-900">
-                      {isRevision ? 'Revisi Dokumen' : 'Klaim Diterima'}
-                    </p>
-                    <p className="text-[11.5px] text-gray-400 mt-0.5">
-                      {selectedClaim.revisionTimestamp ||
-                        '4 Desember 2025 12:54'}
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {!isClosed &&
-                isVehicleClaim &&
-                (isPaymentFlow || isCompleted) &&
-                !isRepairFlow && (
-                  <>
-                    <div className="flex items-start gap-3">
-                      <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                        <Check size={13} strokeWidth={3} />
-                      </span>
-                      <div>
-                        <p className="text-[13px] font-bold text-gray-900">
-                          SKHP Terbit
-                        </p>
-                        <p className="text-[11.5px] text-gray-400 mt-0.5">
-                          {selectedClaim.skhpTimestamp ||
-                            '4 Desember 2025 16:04'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-start gap-3">
-                      <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                        <Check size={13} strokeWidth={3} />
-                      </span>
-                      <div>
-                        <p className="text-[13px] font-bold text-gray-900">
-                          Menunggu Persetujuan
-                        </p>
-                        <p className="text-[11.5px] text-gray-400 mt-0.5">
-                          {selectedClaim.approvalTimestamp ||
-                            '4 Desember 2025 16:04'}
-                        </p>
-                      </div>
-                    </div>
-                  </>
+              {(selectedClaim.approvalTimestamp ||
+                (isCompleted &&
+                  (selectedClaim.verificationTimestamp ||
+                    selectedClaim.paymentTimestamp ||
+                    selectedClaim.completedTimestamp))) &&
+                !isClosed && (
+                  <TimelineStep
+                    label="Klaim Diterima"
+                    timestamp={
+                      selectedClaim.approvalTimestamp ||
+                      selectedClaim.verificationTimestamp ||
+                      selectedClaim.paymentTimestamp ||
+                      selectedClaim.completedTimestamp ||
+                      '-'
+                    }
+                    state="ok"
+                  />
                 )}
-
-              {!isClosed && isPaymentFlow && !isRepairFlow && (
-                <div className="flex items-start gap-3">
-                  <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                    <Check size={13} strokeWidth={3} />
-                  </span>
-                  <div>
-                    <p className="text-[13px] font-bold text-gray-900">
-                      Proses Pembayaran
-                    </p>
-                    <p className="text-[11.5px] text-gray-400 mt-0.5">
-                      {selectedClaim.paymentTimestamp ||
-                        '4 Desember 2025 16:04'}
-                    </p>
-                  </div>
-                </div>
+              {isVehicleClaim && selectedClaim.skhpTimestamp && (
+                <TimelineStep
+                  label="SKHP Terbit"
+                  timestamp={selectedClaim.skhpTimestamp}
+                  state="ok"
+                />
               )}
-
-              {!isClosed && isRepairFlow && (
-                <>
-                  <div className="flex items-start gap-3">
-                    <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                      <Check size={13} strokeWidth={3} />
-                    </span>
-                    <div>
-                      <p className="text-[13px] font-bold text-gray-900">
-                        SPK Terbit
-                      </p>
-                      <p className="text-[11.5px] text-gray-400 mt-0.5">
-                        {selectedClaim.spkTimestamp ||
-                          '5 Desember 2025 16:04'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-3">
-                    <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                      <Check size={13} strokeWidth={3} />
-                    </span>
-                    <div>
-                      <p className="text-[13px] font-bold text-gray-900">
-                        Kendaraan Diperbaiki
-                      </p>
-                      <p className="text-[11.5px] text-gray-400 mt-0.5">
-                        {selectedClaim.repairTimestamp ||
-                          '5 Desember 2025 16:04'}
-                      </p>
-                    </div>
-                  </div>
-                </>
+              {selectedClaim.spkTimestamp && (
+                <TimelineStep
+                  label="SPK Terbit"
+                  timestamp={selectedClaim.spkTimestamp}
+                  state="ok"
+                />
               )}
-
-              {!isClosed && isCompleted && (
-                <div className="flex items-start gap-3">
-                  <span className="w-6 h-6 rounded-full bg-[#A5D6A7] text-white flex items-center justify-center shrink-0 mt-0.5">
-                    <Check size={13} strokeWidth={3} />
-                  </span>
-                  <div>
-                    <p className="text-[13px] font-bold text-gray-900">
-                      Klaim Selesai
-                    </p>
-                    <p className="text-[11.5px] text-gray-400 mt-0.5">
-                      {selectedClaim.completedTimestamp ||
-                        '6 Desember 2025 11:00'}
-                    </p>
-                  </div>
-                </div>
+              {selectedClaim.repairTimestamp && (
+                <TimelineStep
+                  label="Kendaraan Diperbaiki"
+                  timestamp={selectedClaim.repairTimestamp}
+                  state="ok"
+                />
+              )}
+              {(isPaymentFlow || selectedClaim.paymentTimestamp) && (
+                <TimelineStep
+                  label="Proses Pembayaran"
+                  timestamp={
+                    selectedClaim.paymentTimestamp ||
+                    selectedClaim.completedTimestamp ||
+                    '-'
+                  }
+                  state="ok"
+                />
+              )}
+              {isCompleted && (
+                <TimelineStep
+                  label="Klaim Selesai"
+                  timestamp={
+                    selectedClaim.completedTimestamp ||
+                    selectedClaim.paymentTimestamp ||
+                    '-'
+                  }
+                  state="ok"
+                />
+              )}
+              {isClosed && (
+                <TimelineStep
+                  label={isRejected ? 'Klaim Ditolak' : 'Klaim Dibatalkan'}
+                  timestamp={selectedClaim.closedTimestamp || '-'}
+                  state="fail"
+                />
               )}
             </div>
           </div>
@@ -1802,7 +1767,6 @@ function TrackingStatusKlaimContent() {
               <h3 className="text-[13px] font-bold text-gray-900 mb-2.5">
                 Informasi Polis
               </h3>
-
               <div className="space-y-2.5 text-[12.5px]">
                 <Row label="Nama Produk" value={selectedClaim.productName} />
                 <Row
@@ -1834,7 +1798,6 @@ function TrackingStatusKlaimContent() {
               <h3 className="text-[13px] font-bold text-gray-900 mb-2">
                 Informasi Klaim
               </h3>
-
               <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
                 <div className="space-y-2.5 text-[12.5px]">
                   <Row label="Nomor Klaim" value={selectedClaim.claimNumber} />
@@ -1874,59 +1837,11 @@ function TrackingStatusKlaimContent() {
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-3">
-              <div>
-                <p className="text-[11px] text-gray-400">Jenis Klaim</p>
-                <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                  {selectedClaim.claimType}
-                </p>
-              </div>
-
-              {selectedClaim.replacementMethod && (
-                <div>
-                  <p className="text-[11px] text-gray-400">
-                    Metode Penggantian
-                  </p>
-                  <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                    {selectedClaim.replacementMethod}
-                  </p>
-                </div>
-              )}
-
-              {selectedClaim.compensationAmount && (
-                <div>
-                  <p className="text-[11px] text-gray-400">Nilai Santunan</p>
-                  <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                    {selectedClaim.compensationAmount}
-                  </p>
-                </div>
-              )}
-
-              {selectedClaim.disbursedAmount && (
-                <div>
-                  <p className="text-[11px] text-gray-400">Santunan Diberikan</p>
-                  <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                    {selectedClaim.disbursedAmount}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {isRejected && selectedClaim.rejectionReason && (
-              <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-                <p className="text-[11px] text-gray-400">Alasan Penolakan</p>
-                <p className="text-[13px] font-semibold text-gray-900 mt-1">
-                  {selectedClaim.rejectionReason}
-                </p>
-              </div>
-            )}
-
             {!isClosed && selectedClaim.recipient && (
               <div>
                 <h3 className="text-[13px] font-bold text-gray-900 mb-2">
                   Penerima Dana Santunan
                 </h3>
-
                 <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 flex items-center justify-between gap-3">
                   <div>
                     <p className="text-[13.5px] font-bold text-gray-900">
@@ -1944,50 +1859,33 @@ function TrackingStatusKlaimContent() {
             )}
 
             {isRejected && (
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleDownloadDocument('SURAT-PENOLAKAN', selectedClaim)
-                  }
-                  className="w-full h-[46px] rounded-xl bg-white hover:bg-[#FFF9F0] border border-[#F5A623] text-[#F5A623] font-semibold text-[13.5px] flex items-center justify-center gap-2 transition cursor-pointer"
-                >
-                  <span>Unduh Dokumen/Surat Penolakan</span>
-                  <Download size={16} />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  handleDownloadDocument('SURAT-PENOLAKAN', selectedClaim)
+                }
+                className="w-full h-[46px] rounded-xl bg-white hover:bg-[#FFF9F0] border border-[#F5A623] text-[#F5A623] font-semibold text-[13.5px] flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <span>Unduh Dokumen/Surat Penolakan</span>
+                <Download size={16} />
+              </button>
             )}
 
             {isPaidFinished && (
-              <div className="pt-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleDownloadDocument('BUKTI-PEMBAYARAN', selectedClaim)
-                  }
-                  className="w-full h-[46px] rounded-xl bg-white hover:bg-[#FFF9F0] border border-[#F5A623] text-[#F5A623] font-semibold text-[13.5px] flex items-center justify-center gap-2 transition cursor-pointer"
-                >
-                  <span>Unduh Bukti Pembayaran</span>
-                  <Download size={16} />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  handleDownloadDocument('BUKTI-PEMBAYARAN', selectedClaim)
+                }
+                className="w-full h-[46px] rounded-xl bg-white hover:bg-[#FFF9F0] border border-[#F5A623] text-[#F5A623] font-semibold text-[13.5px] flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <span>Unduh Bukti Pembayaran</span>
+                <Download size={16} />
+              </button>
             )}
 
             {!isClosed && !isFinished && isSkhpIssued && (
               <div className="space-y-3 pt-1">
-                <div className="flex items-start gap-2.5 px-1">
-                  <span className="w-4.5 h-4.5 rounded-full bg-[#F5A623] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                    i
-                  </span>
-                  <p className="text-[11.5px] text-gray-800 leading-relaxed">
-                    Pengajuan Klaim Anda diterima. Selanjutnya, harap tanda
-                    tangani form Surat kesepakatan Harga Penggantian (SKHP) yang
-                    sudah terbit dan segera mengirimkan dokumen fisik yang
-                    tertera pada SKHP untuk melanjutkan proses pembayaran dana
-                    penggantian.
-                  </p>
-                </div>
-
                 <button
                   type="button"
                   onClick={() => handleDownloadDocument('SKHP', selectedClaim)}
@@ -1996,7 +1894,6 @@ function TrackingStatusKlaimContent() {
                   <span>Unduh SKHP Disini</span>
                   <Download size={16} />
                 </button>
-
                 <button
                   type="button"
                   onClick={() => setSubDetailView('payout_terms')}
@@ -2009,18 +1906,6 @@ function TrackingStatusKlaimContent() {
 
             {!isClosed && !isFinished && isSpkIssued && (
               <div className="space-y-3 pt-1">
-                <div className="flex items-start gap-2.5 px-1">
-                  <span className="w-4.5 h-4.5 rounded-full bg-[#F5A623] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                    i
-                  </span>
-                  <p className="text-[11.5px] text-gray-800 leading-relaxed">
-                    Kendaraan Anda dapat diperbaiki oleh bengkel yang tertera
-                    didalam Surat Perintah Kerja (SPK). Unduh dan tunjukkan SPK
-                    kepada pihak bengkel untuk mendapatkan layanan perbaikan
-                    kendaraan.
-                  </p>
-                </div>
-
                 <button
                   type="button"
                   onClick={() => handleDownloadDocument('SPK', selectedClaim)}
@@ -2029,7 +1914,6 @@ function TrackingStatusKlaimContent() {
                   <span>Unduh SPK Disini</span>
                   <Download size={16} />
                 </button>
-
                 <button
                   type="button"
                   onClick={() => setSubDetailView('repair_terms')}
@@ -2041,26 +1925,13 @@ function TrackingStatusKlaimContent() {
             )}
 
             {!isClosed && !isFinished && isRepairing && (
-              <div className="space-y-3 pt-1">
-                <div className="flex items-start gap-2.5 px-1">
-                  <span className="w-4.5 h-4.5 rounded-full bg-[#F5A623] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                    i
-                  </span>
-                  <p className="text-[11.5px] text-gray-800 leading-relaxed">
-                    Kendaraan Anda sedang diperbaiki oleh pihak bengkel.
-                    Lakukan Konfirmasi Perbaikan Selesai apabila kendaraan Anda
-                    sudah selesai diperbaiki.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setFinishRepairModal('confirm')}
-                  className="w-full h-[48px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
-                >
-                  Konfirmasi Perbaikan Selesai
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setFinishRepairModal('confirm')}
+                className="w-full h-[48px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
+              >
+                Konfirmasi Perbaikan Selesai
+              </button>
             )}
           </div>
         </div>
@@ -2090,39 +1961,27 @@ function TrackingStatusKlaimContent() {
         {finishRepairModal === 'confirm' && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
             <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
-                <span className="text-[28px] font-bold text-[#F5A623] leading-none">
-                  ?
-                </span>
-              </div>
-
               <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
                 Konfirmasi
               </h3>
-
-              <p className="text-[12.5px] text-gray-700 leading-relaxed">
-                Pastikan kendaraan Anda sudah selesai
-                <br />
-                diperbaiki oleh pihak bengkel.
-              </p>
-              <p className="text-[12.5px] text-gray-700 mt-3 mb-6">
+              <p className="text-[12.5px] text-gray-700 leading-relaxed mb-6">
                 Apakah perbaikan sudah selesai ?
               </p>
-
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
                   onClick={() => setFinishRepairModal('none')}
-                  className="h-[42px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[13.5px] transition cursor-pointer"
+                  className="h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold text-[13.5px] cursor-pointer"
                 >
                   Batal
                 </button>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={handleConfirmFinishRepair}
-                  className="h-[42px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] transition cursor-pointer"
+                  className="h-[42px] rounded-xl bg-[#F5A623] text-white font-semibold text-[13.5px] cursor-pointer"
                 >
-                  Ya, Selesai
+                  {submitting ? 'Memproses...' : 'Ya, Selesai'}
                 </button>
               </div>
             </div>
@@ -2132,25 +1991,17 @@ function TrackingStatusKlaimContent() {
         {finishRepairModal === 'success' && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
             <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
-                <Check size={30} className="text-[#F5A623]" strokeWidth={2.8} />
-              </div>
-
               <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
                 Perbaikan Selesai
               </h3>
-
-              <p className="text-[12.5px] text-gray-700 leading-relaxed mb-6">
-                Proses klaim kendaraan Anda sudah selesai
-              </p>
-
               <button
                 type="button"
                 onClick={() => {
                   setFinishRepairModal('none');
                   setActiveTab('selesai');
+                  setStatusFilter('Semua');
                 }}
-                className="px-7 h-[42px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[13.5px] transition cursor-pointer"
+                className="mt-4 px-7 h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold text-[13.5px] cursor-pointer"
               >
                 Selesai
               </button>
@@ -2174,11 +2025,23 @@ function TrackingStatusKlaimContent() {
                 </button>
               </div>
               <div className="space-y-2 text-[12.5px]">
-                <Row label="Nama Tertanggung" value={selectedClaim.insuredName} />
-                <Row label="NIK e-KTP" value={selectedClaim.insuredNik} />
-                <Row label="Nomor Telepon" value={selectedClaim.insuredPhone} />
-                <Row label="Email" value={selectedClaim.insuredEmail} />
-                <Row label="Alamat" value={selectedClaim.insuredAddress} />
+                <Row
+                  label="Nama Tertanggung"
+                  value={selectedClaim.insuredName || '-'}
+                />
+                <Row
+                  label="NIK e-KTP"
+                  value={selectedClaim.insuredNik || '-'}
+                />
+                <Row
+                  label="Nomor Telepon"
+                  value={selectedClaim.insuredPhone || '-'}
+                />
+                <Row label="Email" value={selectedClaim.insuredEmail || '-'} />
+                <Row
+                  label="Alamat"
+                  value={selectedClaim.insuredAddress || '-'}
+                />
               </div>
             </div>
           </div>
@@ -2187,36 +2050,27 @@ function TrackingStatusKlaimContent() {
         {cancelModalState === 'confirm' && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
             <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
-                <span className="text-[28px] font-bold text-[#F5A623] leading-none">
-                  ?
-                </span>
-              </div>
-
               <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
                 Batalkan Pengajuan Klaim
               </h3>
-
               <p className="text-[12.5px] text-gray-700 leading-relaxed mb-6">
-                Anda yakin ingin membatalkan
-                <br />
-                pengajuan klaim?
+                Anda yakin ingin membatalkan pengajuan klaim?
               </p>
-
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
                   onClick={() => setCancelModalState('none')}
-                  className="h-[42px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[13.5px] transition cursor-pointer"
+                  className="h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold text-[13.5px] cursor-pointer"
                 >
                   Kembali
                 </button>
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={handleConfirmCancelClaim}
-                  className="h-[42px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] transition cursor-pointer"
+                  className="h-[42px] rounded-xl bg-[#F5A623] text-white font-semibold text-[13.5px] cursor-pointer"
                 >
-                  Ya, Batalkan
+                  {submitting ? 'Memproses...' : 'Ya, Batalkan'}
                 </button>
               </div>
             </div>
@@ -2226,28 +2080,18 @@ function TrackingStatusKlaimContent() {
         {cancelModalState === 'success' && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
             <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
-                <Check size={30} className="text-[#F5A623]" strokeWidth={2.8} />
-              </div>
-
               <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
                 Klaim Dibatalkan
               </h3>
-
-              <p className="text-[12.5px] text-gray-700 leading-relaxed mb-6">
-                Pengajuan Klaim Anda berhasil
-                <br />
-                dibatalkan
-              </p>
-
               <button
                 type="button"
                 onClick={() => {
                   setCancelModalState('none');
                   setSelectedClaimId(null);
                   setActiveTab('batal');
+                  setStatusFilter('Semua');
                 }}
-                className="px-7 h-[42px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[13.5px] transition cursor-pointer"
+                className="mt-4 px-7 h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold text-[13.5px] cursor-pointer"
               >
                 Selesai
               </button>
@@ -2268,23 +2112,12 @@ function TrackingStatusKlaimContent() {
         }}
       >
         <div className="max-w-3xl w-full mx-auto flex items-center justify-between">
-          <div>
-            <h1 className="text-[20px] font-bold tracking-tight">Klaim Polis</h1>
-          </div>
-
-          <div className="relative w-16 h-16 flex items-center justify-center shrink-0">
-            <div className="w-12 h-14 bg-white/95 rounded-lg shadow-sm rotate-12 flex flex-col justify-center px-2 gap-1.5">
-              <span className="h-1 w-full bg-[#E91E63]/70 rounded-full" />
-              <span className="h-1 w-3/4 bg-[#E91E63]/70 rounded-full" />
-              <span className="h-1 w-4/5 bg-[#E91E63]/70 rounded-full" />
-            </div>
-            <span
-              className="w-7 h-7 rounded-full bg-[#F5A623] text-white flex items-center justify-center shadow-sm"
-              style={{ position: 'absolute', bottom: '2px', right: '2px' }}
-            >
-              <Check size={15} strokeWidth={3} />
-            </span>
-          </div>
+          <h1 className="text-[20px] font-bold tracking-tight">Klaim Polis</h1>
+          <img
+            src="/images/logo.svg"
+            alt="Logo Proteksi Online"
+            className="w-12 h-12 object-contain"
+          />
         </div>
       </div>
 
@@ -2296,23 +2129,23 @@ function TrackingStatusKlaimContent() {
               { key: 'selesai', label: 'Selesai' },
               { key: 'batal', label: 'Batal' },
             ] as const
-          ).map((tab) => {
-            const isActive = activeTab === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setActiveTab(tab.key)}
-                className={`py-3.5 text-center border-b-2 transition cursor-pointer ${
-                  isActive
-                    ? 'border-[#D81B60] text-[#D81B60]'
-                    : 'border-transparent text-gray-500 hover:text-gray-800'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => {
+                setActiveTab(tab.key);
+                setStatusFilter('Semua');
+              }}
+              className={`py-3.5 text-center border-b-2 transition cursor-pointer ${
+                activeTab === tab.key
+                  ? 'border-[#D81B60] text-[#D81B60]'
+                  : 'border-transparent text-gray-500 hover:text-gray-800'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -2323,54 +2156,32 @@ function TrackingStatusKlaimContent() {
           }`}
         >
           {activeTab !== 'selesai' && (
-            <div className="relative bg-white rounded-xl border border-gray-200 px-3.5 h-10 flex items-center justify-between">
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                aria-label="Filter Status"
-                className="w-full appearance-none bg-transparent text-[12.5px] font-medium text-gray-800 pr-5 focus:outline-none cursor-pointer"
-              >
-                <option value="Semua">Status</option>
-                <option value="Pengajuan Klaim">Pengajuan Klaim</option>
-                <option value="Menunggu Persetujuan">
-                  Menunggu Persetujuan
-                </option>
-                <option value="Revisi Dokumen">Revisi Dokumen</option>
-                <option value="SPK Terbit">SPK Terbit</option>
-                <option value="SKHP Terbit">SKHP Terbit</option>
-                <option value="Sedang Diperbaiki">Sedang Diperbaiki</option>
-                <option value="Dokumen Dikirim">Dokumen Dikirim</option>
-                <option value="Proses Pembayaran">Proses Pembayaran</option>
-                <option value="Klaim Dibatalkan">Klaim Dibatalkan</option>
-                <option value="Klaim Ditolak">Klaim Ditolak</option>
-              </select>
-              <ChevronDown
-                size={16}
-                className="text-gray-700 pointer-events-none shrink-0"
-              />
-            </div>
+            <FilterDropdown
+              value={statusFilter}
+              options={statusOptions}
+              onChange={setStatusFilter}
+              ariaLabel="Filter Status"
+            />
           )}
 
-          <div className="relative bg-white rounded-xl border border-gray-200 px-3.5 h-10 flex items-center justify-between">
-            <select
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-              aria-label="Filter Tipe Asuransi"
-              className="w-full appearance-none bg-transparent text-[12.5px] font-medium text-gray-800 pr-5 focus:outline-none cursor-pointer"
-            >
-              <option value="Semua">Semua Tipe</option>
-              <option value="Asuransi Kendaraan">Asuransi Kendaraan</option>
-              <option value="Asuransi Perjalanan">Asuransi Perjalanan</option>
-              <option value="Asuransi Kecelakaan">Asuransi Kecelakaan</option>
-            </select>
-            <ChevronDown
-              size={16}
-              className="text-gray-700 pointer-events-none shrink-0"
-            />
-          </div>
+          <FilterDropdown
+            value={typeFilter}
+            options={typeOptions}
+            onChange={setTypeFilter}
+            ariaLabel="Filter Tipe Asuransi"
+          />
         </div>
 
-        {filteredClaims.length === 0 ? (
+        {loading ? (
+          <div className="space-y-3">
+            {[0, 1].map((i) => (
+              <div
+                key={i}
+                className="h-32 rounded-2xl bg-white border border-gray-100 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : filteredClaims.length === 0 ? (
           <div className="py-16 flex flex-col items-center justify-center text-center space-y-3">
             <div className="w-12 h-14 rounded-lg bg-[#E0E0E0] flex flex-col justify-center px-2.5 gap-1.5">
               <span className="h-1 w-full bg-[#BDBDBD] rounded-full" />
@@ -2408,7 +2219,7 @@ function TrackingStatusKlaimContent() {
                   <img
                     src={claim.providerLogo}
                     alt={claim.provider}
-                    className="max-h-8 max-w-full object-contain"
+                    className="max-h-8 object-contain"
                   />
                 </div>
                 <div>
@@ -2431,11 +2242,7 @@ function TrackingStatusKlaimContent() {
                     className={`block text-[12.5px] font-semibold mt-0.5 ${
                       isClosedStatus(claim.claimStatus)
                         ? 'text-[#D32F2F]'
-                        : claim.tab === 'selesai' ||
-                          claim.claimStatus === 'Selesai' ||
-                          claim.claimStatus === 'Santunan Dibayar' ||
-                          claim.claimStatus === 'Perbaikan Selesai' ||
-                          claim.claimStatus === 'Klaim Selesai'
+                        : claim.tab === 'selesai'
                         ? 'text-[#2E7D32]'
                         : 'text-[#F5A623]'
                     }`}
@@ -2456,6 +2263,38 @@ function TrackingStatusKlaimContent() {
             </button>
           ))
         )}
+      </div>
+    </div>
+  );
+}
+
+function TimelineStep({
+  label,
+  timestamp,
+  state,
+}: {
+  label: string;
+  timestamp: string;
+  state: 'ok' | 'fail';
+}) {
+  return (
+    <div className="flex items-start gap-3">
+      <span
+        className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+          state === 'fail'
+            ? 'bg-[#F8BBD0] text-[#D32F2F]'
+            : 'bg-[#A5D6A7] text-white'
+        }`}
+      >
+        {state === 'fail' ? (
+          <X size={13} strokeWidth={2.8} />
+        ) : (
+          <Check size={13} strokeWidth={3} />
+        )}
+      </span>
+      <div>
+        <p className="text-[13px] font-bold text-gray-900">{label}</p>
+        <p className="text-[11.5px] text-gray-400 mt-0.5">{timestamp}</p>
       </div>
     </div>
   );

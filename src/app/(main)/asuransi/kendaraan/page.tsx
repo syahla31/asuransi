@@ -2,11 +2,21 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { X, ChevronDown, Check, ShieldCheck } from 'lucide-react';
-import { VEHICLE_FORM_OPTIONS } from '@/lib/mockVehicleProducts';
+import { X, ChevronDown, Check } from 'lucide-react';
+import { BannerItem, fetchPublicBanners } from '@/lib/api';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 
 export default function CariAsuransiKendaraanPage() {
   const router = useRouter();
+
+  const [platOptions, setPlatOptions] = useState<string[]>([]);
+  const [jenisOptions, setJenisOptions] = useState<string[]>([]);
+  const [merkOptions, setMerkOptions] = useState<string[]>([]);
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
+  const [tipeOptions, setTipeOptions] = useState<string[]>([]);
+  const [tahunOptions, setTahunOptions] = useState<string[]>([]);
+  const [loadingOptions, setLoadingOptions] = useState(true);
 
   const [vehicleData, setVehicleData] = useState({
     jenis: '',
@@ -18,21 +28,68 @@ export default function CariAsuransiKendaraanPage() {
   });
   const [errorMsg, setErrorMsg] = useState('');
   const [isSearching, setIsSearching] = useState(false);
+  const [heroBanner, setHeroBanner] = useState<BannerItem | null>(null);
 
-  const modelOptions = vehicleData.merk
-    ? VEHICLE_FORM_OPTIONS.modelByMerk[vehicleData.merk] || []
-    : [];
+  useEffect(() => {
+    let active = true;
+    fetchPublicBanners('kendaraan')
+      .then((rows) => {
+        if (!active || rows.length === 0) return;
+        setHeroBanner(rows[0]);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const tipeOptions = vehicleData.model
-    ? VEHICLE_FORM_OPTIONS.tipeByModel[vehicleData.model] ||
-      VEHICLE_FORM_OPTIONS.tipeByModel.default
-    : [];
+  useEffect(() => {
+    let active = true;
+    setLoadingOptions(true);
+
+    const qs = new URLSearchParams();
+    if (vehicleData.jenis) qs.set('vehicle_type', vehicleData.jenis);
+    if (vehicleData.merk) qs.set('brand', vehicleData.merk);
+    if (vehicleData.model) qs.set('series', vehicleData.model);
+    if (vehicleData.tipe) qs.set('model', vehicleData.tipe);
+
+    const query = qs.toString() ? `?${qs.toString()}` : '';
+
+    fetch(`${API_BASE}/api/v1/vehicles/options${query}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        const d = payload?.data || {};
+        setPlatOptions(Array.isArray(d.plate_codes) ? d.plate_codes : []);
+        setJenisOptions(Array.isArray(d.vehicle_types) ? d.vehicle_types : []);
+        setMerkOptions(Array.isArray(d.brands) ? d.brands : []);
+        setModelOptions(Array.isArray(d.series) ? d.series : []);
+        setTipeOptions(Array.isArray(d.models) ? d.models : []);
+        setTahunOptions(Array.isArray(d.years) ? d.years : []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setPlatOptions([]);
+        setJenisOptions([]);
+        setMerkOptions([]);
+        setModelOptions([]);
+        setTipeOptions([]);
+        setTahunOptions([]);
+      })
+      .finally(() => {
+        if (active) setLoadingOptions(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [vehicleData.jenis, vehicleData.merk, vehicleData.model, vehicleData.tipe]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (
       !vehicleData.jenis ||
-      !vehicleData.plat ||
+      !vehicleData.plat.trim() ||
       !vehicleData.merk ||
       !vehicleData.model ||
       !vehicleData.tipe ||
@@ -44,15 +101,15 @@ export default function CariAsuransiKendaraanPage() {
     setErrorMsg('');
     setIsSearching(true);
 
-    const query = new URLSearchParams(vehicleData).toString();
+    const query = new URLSearchParams({
+      ...vehicleData,
+      plat: vehicleData.plat.trim().toUpperCase(),
+    }).toString();
     setTimeout(() => {
       router.push(`/asuransi/kendaraan/daftar?${query}`);
-    }, 1200);
+    }, 800);
   };
 
-  /* ==========================================================================
-   * LOADING SCREEN: "Sedang mencari asuransi terbaik" (GAMBAR 3 FIGMA)
-   * ======================================================================== */
   if (isSearching) {
     return (
       <div className="min-h-dvh bg-[#F7F7F7] flex flex-col items-center justify-center px-6 text-center">
@@ -68,12 +125,8 @@ export default function CariAsuransiKendaraanPage() {
     );
   }
 
-  /* ==========================================================================
-   * FORM PENCARIAN ASURANSI KENDARAAN (GAMBAR 1 & 2 FIGMA)
-   * ======================================================================== */
   return (
     <div className="min-h-dvh bg-[#F7F7F7] flex flex-col">
-      {/* Header Top Bar Putih dengan Tombol Close (X) */}
       <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
         <div className="max-w-3xl mx-auto px-4 md:px-6 h-14 flex items-center gap-3">
           <button
@@ -90,32 +143,35 @@ export default function CariAsuransiKendaraanPage() {
         </div>
       </header>
 
-      {/* Banner Magenta */}
       <section
         className="w-full py-5 px-4 md:px-6 text-white relative overflow-hidden"
         style={{
           background:
+            heroBanner?.bg_color ||
             'linear-gradient(135deg, #B81260 0%, #DF1B6B 100%)',
         }}
       >
         <div className="max-w-3xl mx-auto flex items-center justify-between gap-4">
           <div className="max-w-[235px] sm:max-w-md">
             <h2 className="text-[16px] md:text-xl font-bold leading-snug">
-              Biar Kendaraan Aman, Kamu Pun Tenang
+              {heroBanner?.title || 'Biar Kendaraan Aman, Kamu Pun Tenang'}
             </h2>
             <p className="text-[12px] md:text-sm text-white/90 mt-1.5 leading-relaxed">
-              Proteksi kendaraan kamu dari kejadian tak terduga setiap harinya
+              {heroBanner?.subtitle ||
+                'Proteksi kendaraan kamu dari kejadian tak terduga setiap harinya'}
             </p>
           </div>
 
-          {/* Ilustrasi Mobil & Perisai */}
           <div className="w-20 h-20 rounded-2xl bg-white/15 backdrop-blur-2xs flex items-center justify-center shrink-0">
-            <img src="/images/mobil.png" alt="Asuransi Kendaraan" className="w-16 h-16 object-contain" />
+            <img
+              src={heroBanner?.image_url || '/images/mobil.png'}
+              alt={heroBanner?.title || 'Asuransi Kendaraan'}
+              className="w-16 h-16 object-contain"
+            />
           </div>
         </div>
       </section>
 
-      {/* Form 6 Dropdown Kendaraan */}
       <form
         onSubmit={handleSubmit}
         className="flex-1 max-w-3xl w-full mx-auto px-4 md:px-6 py-5 flex flex-col justify-between"
@@ -128,17 +184,33 @@ export default function CariAsuransiKendaraanPage() {
           <VehicleSelectField
             label="Jenis Kendaraan"
             value={vehicleData.jenis}
-            options={VEHICLE_FORM_OPTIONS.jenis}
+            options={jenisOptions}
+            placeholder={
+              loadingOptions ? 'Memuat jenis kendaraan...' : 'Pilih Jenis Kendaraan'
+            }
+            disabled={loadingOptions || jenisOptions.length === 0}
             onChange={(val) => {
-              setVehicleData({ ...vehicleData, jenis: val });
+              setVehicleData({
+                ...vehicleData,
+                jenis: val,
+                merk: '',
+                model: '',
+                tipe: '',
+                tahun: '',
+              });
               setErrorMsg('');
             }}
           />
 
-          <VehicleSelectField
+          <PlateComboboxField
             label="Plat Kendaraan"
             value={vehicleData.plat}
-            options={VEHICLE_FORM_OPTIONS.plat}
+            options={platOptions}
+            placeholder={
+              loadingOptions
+                ? 'Memuat plat kendaraan...'
+                : 'Pilih atau ketik kode Plat Kendaraan (misal: B)'
+            }
             onChange={(val) => {
               setVehicleData({ ...vehicleData, plat: val });
               setErrorMsg('');
@@ -148,13 +220,22 @@ export default function CariAsuransiKendaraanPage() {
           <VehicleSelectField
             label="Merk Kendaraan"
             value={vehicleData.merk}
-            options={VEHICLE_FORM_OPTIONS.merk}
+            options={merkOptions}
+            placeholder={
+              loadingOptions
+                ? 'Memuat merk kendaraan...'
+                : vehicleData.jenis
+                ? 'Pilih Merk Kendaraan'
+                : 'Pilih Jenis Kendaraan dahulu'
+            }
+            disabled={loadingOptions || !vehicleData.jenis || merkOptions.length === 0}
             onChange={(val) => {
               setVehicleData({
                 ...vehicleData,
                 merk: val,
                 model: '',
                 tipe: '',
+                tahun: '',
               });
               setErrorMsg('');
             }}
@@ -165,14 +246,15 @@ export default function CariAsuransiKendaraanPage() {
             value={vehicleData.model}
             options={modelOptions}
             placeholder={
-              vehicleData.merk ? 'Pilih Model Kendaraan' : 'Pilih Merk dahulu'
+              vehicleData.merk ? 'Pilih Model Kendaraan' : 'Pilih Merk Kendaraan dahulu'
             }
-            disabled={!vehicleData.merk}
+            disabled={!vehicleData.merk || modelOptions.length === 0}
             onChange={(val) => {
               setVehicleData({
                 ...vehicleData,
                 model: val,
                 tipe: '',
+                tahun: '',
               });
               setErrorMsg('');
             }}
@@ -183,11 +265,11 @@ export default function CariAsuransiKendaraanPage() {
             value={vehicleData.tipe}
             options={tipeOptions}
             placeholder={
-              vehicleData.model ? 'Pilih Tipe Kendaraan' : 'Pilih Model dahulu'
+              vehicleData.model ? 'Pilih Tipe Kendaraan' : 'Pilih Model Kendaraan dahulu'
             }
-            disabled={!vehicleData.model}
+            disabled={!vehicleData.model || tipeOptions.length === 0}
             onChange={(val) => {
-              setVehicleData({ ...vehicleData, tipe: val });
+              setVehicleData({ ...vehicleData, tipe: val, tahun: '' });
               setErrorMsg('');
             }}
           />
@@ -195,7 +277,11 @@ export default function CariAsuransiKendaraanPage() {
           <VehicleSelectField
             label="Tahun Kendaraan"
             value={vehicleData.tahun}
-            options={VEHICLE_FORM_OPTIONS.tahun}
+            options={tahunOptions}
+            placeholder={
+              vehicleData.tipe ? 'Pilih Tahun Kendaraan' : 'Pilih Tipe Kendaraan dahulu'
+            }
+            disabled={!vehicleData.tipe || tahunOptions.length === 0}
             onChange={(val) => {
               setVehicleData({ ...vehicleData, tahun: val });
               setErrorMsg('');
@@ -209,7 +295,6 @@ export default function CariAsuransiKendaraanPage() {
           )}
         </div>
 
-        {/* Tombol Kuning Bawah */}
         <div className="pt-8 pb-4">
           <button
             type="submit"
@@ -219,6 +304,157 @@ export default function CariAsuransiKendaraanPage() {
           </button>
         </div>
       </form>
+    </div>
+  );
+}
+
+function PlateComboboxField({
+  label,
+  value,
+  options,
+  onChange,
+  placeholder,
+}: {
+  label: string;
+  value: string;
+  options: string[];
+  onChange: (val: string) => void;
+  placeholder?: string;
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const cleanValue = value.trim().toUpperCase();
+  const filteredOptions = cleanValue
+    ? options.filter((opt) => opt.toUpperCase().startsWith(cleanValue))
+    : options;
+
+  const showCustomOption =
+    cleanValue.length > 0 &&
+    !options.some((opt) => opt.toUpperCase() === cleanValue);
+
+  return (
+    <div className="relative" ref={containerRef}>
+      <div
+        onClick={() => {
+          inputRef.current?.focus();
+          setIsOpen(true);
+        }}
+        className={`w-full bg-white rounded-xl px-4 h-[54px] border transition-all flex items-center justify-between gap-2 cursor-text ${
+          isOpen
+            ? 'border-[#D81B60] ring-2 ring-[#D81B60]/15'
+            : 'border-gray-200 hover:border-gray-300'
+        }`}
+      >
+        <div className="min-w-0 flex-1 flex flex-col justify-center">
+          {value && (
+            <span className="block text-[10.5px] text-gray-400 leading-none mb-1">
+              {label}
+            </span>
+          )}
+          <input
+            ref={inputRef}
+            type="text"
+            maxLength={12}
+            value={value}
+            autoComplete="off"
+            onFocus={() => setIsOpen(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                setIsOpen(false);
+              }
+            }}
+            onChange={(e) => {
+              onChange(
+                e.target.value.replace(/[^a-zA-Z0-9\s]/g, '').toUpperCase()
+              );
+              setIsOpen(true);
+            }}
+            placeholder={placeholder || label}
+            className="w-full text-[13.5px] font-medium text-gray-900 placeholder:text-gray-500 placeholder:font-normal bg-transparent focus:outline-none"
+          />
+        </div>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsOpen((prev) => !prev);
+          }}
+          aria-label={`Buka pilihan ${label}`}
+          className="p-1 text-gray-700 hover:text-[#D81B60] cursor-pointer"
+        >
+          <ChevronDown
+            size={18}
+            className={`shrink-0 transition-transform duration-200 ${
+              isOpen ? 'rotate-180 text-[#D81B60]' : 'text-gray-700'
+            }`}
+          />
+        </button>
+      </div>
+
+      {isOpen && (showCustomOption || filteredOptions.length > 0) && (
+        <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl shadow-[0_10px_25px_rgba(0,0,0,0.09)] border border-gray-100 py-1.5 z-40 max-h-56 overflow-y-auto">
+          {showCustomOption && (
+            <button
+              type="button"
+              onClick={() => {
+                onChange(cleanValue);
+                setIsOpen(false);
+              }}
+              className="w-full px-4 py-2.5 text-left text-[13px] flex items-center justify-between bg-[#FFF4E0]/70 text-[#B81260] font-semibold hover:bg-[#FFF4E0] transition-colors cursor-pointer"
+            >
+              <span className="truncate pr-2">
+                Gunakan kode plat &ldquo;{cleanValue}&rdquo;
+              </span>
+              <Check size={15} className="shrink-0" strokeWidth={2.5} />
+            </button>
+          )}
+
+          {filteredOptions.map((opt) => {
+            const isSelected = cleanValue === opt.toUpperCase();
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => {
+                  onChange(opt);
+                  setIsOpen(false);
+                }}
+                className={`w-full px-4 py-2.5 text-left text-[13px] flex items-center justify-between transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
+                    : 'text-gray-700 hover:bg-gray-50 font-medium'
+                }`}
+              >
+                <span className="truncate pr-2">{opt}</span>
+                {isSelected && (
+                  <Check
+                    size={15}
+                    className="text-[#D81B60] shrink-0"
+                    strokeWidth={2.5}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

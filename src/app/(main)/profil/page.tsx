@@ -13,10 +13,12 @@ import {
   LogOut,
 } from 'lucide-react';
 import {
+  buildLoginRedirectUrl,
   clearParticipantSession,
   fetchParticipantProfile,
   getParticipantToken,
   getSavedParticipantUser,
+  UnauthorizedError,
 } from '@/lib/api';
 
 function getInitials(name: string): string {
@@ -24,7 +26,7 @@ function getInitials(name: string): string {
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  if (parts.length === 0) return 'SP';
+  if (parts.length === 0) return '';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[1][0]).toUpperCase();
 }
@@ -32,13 +34,16 @@ function getInitials(name: string): string {
 export default function ProfilPage() {
   const router = useRouter();
   const [showLogoutModal, setShowLogoutModal] = useState(false);
-  const [userName, setUserName] = useState('Peserta SignalProtect');
-  const [userPhone, setUserPhone] = useState('-');
+  const [userName, setUserName] = useState('');
+  const [userPhone, setUserPhone] = useState('');
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let active = true;
     const token = getParticipantToken();
     if (!token) {
-      router.replace('/login');
+      clearParticipantSession();
+      router.replace(buildLoginRedirectUrl('/profil'));
       return;
     }
 
@@ -51,12 +56,24 @@ export default function ProfilPage() {
 
     fetchParticipantProfile()
       .then((prof) => {
-        if (prof.full_name) setUserName(prof.full_name);
-        if (prof.phone_number) setUserPhone(prof.phone_number);
+        if (!active) return;
+        setUserName(prof.full_name || '');
+        setUserPhone(prof.phone_number || '');
       })
-      .catch(() => {
-        // Tetap tampilkan data sesi tersimpan jika request gagal
+      .catch((err) => {
+        if (!active) return;
+        if (err instanceof UnauthorizedError || !getParticipantToken()) {
+          clearParticipantSession();
+          router.replace(buildLoginRedirectUrl('/profil', 'session_expired'));
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
+
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   const handleConfirmLogout = () => {
@@ -117,15 +134,27 @@ export default function ProfilPage() {
       <div className="max-w-3xl mx-auto px-4 md:px-6 -mt-10 space-y-5">
         {/* Card Identitas User */}
         <div className="bg-white rounded-2xl p-4 md:p-5 shadow-xs border border-gray-100 flex items-center gap-4">
-          <div className="w-12 h-12 rounded-full bg-[#830958] text-white font-bold text-base flex items-center justify-center shrink-0">
-            {getInitials(userName)}
-          </div>
-          <div>
-            <h2 className="text-[14.5px] md:text-base font-bold text-gray-900">
-              {userName}
-            </h2>
-            <p className="text-[12.5px] text-gray-500 mt-0.5">{userPhone}</p>
-          </div>
+          {loading && !userName ? (
+            <>
+              <div className="w-12 h-12 rounded-full bg-gray-100 animate-pulse shrink-0" />
+              <div className="flex-1 space-y-2">
+                <div className="h-4 w-36 rounded bg-gray-100 animate-pulse" />
+                <div className="h-3 w-28 rounded bg-gray-100 animate-pulse" />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="w-12 h-12 rounded-full bg-[#830958] text-white font-bold text-base flex items-center justify-center shrink-0">
+                {getInitials(userName) || <User size={20} />}
+              </div>
+              <div>
+                <h2 className="text-[14.5px] md:text-base font-bold text-gray-900">
+                  {userName}
+                </h2>
+                <p className="text-[12.5px] text-gray-500 mt-0.5">{userPhone}</p>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Bagian Umum */}

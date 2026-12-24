@@ -41,6 +41,7 @@ export default function CustomDatePickerField({
   maxYearOffset = 85,
 }: CustomDatePickerFieldProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const [openHeaderMenu, setOpenHeaderMenu] = useState<'month' | 'year' | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const currentYear = new Date().getFullYear();
@@ -56,12 +57,26 @@ export default function CustomDatePickerField({
         containerRef.current &&
         !containerRef.current.contains(e.target as Node)
       ) {
+        setOpenHeaderMenu(null);
+        setIsOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (openHeaderMenu) {
+          setOpenHeaderMenu(null);
+          return;
+        }
         setIsOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, []);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [openHeaderMenu]);
 
   const formatSlashDate = (isoDate: string) => {
     if (!isoDate) return '';
@@ -158,30 +173,106 @@ export default function CustomDatePickerField({
       {isOpen && (
         <div className="absolute left-0 mt-2 w-[310px] sm:w-[330px] bg-white rounded-2xl shadow-[0_14px_34px_rgba(0,0,0,0.12)] border border-gray-100 p-4 z-50">
           <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-gray-100">
-            <div className="flex items-center gap-1.5">
-              <select
-                value={viewMonth}
-                onChange={(e) => setViewMonth(Number(e.target.value))}
-                className="bg-[#FCEBF3] text-[#D81B60] text-[12.5px] font-bold px-2.5 py-1.5 rounded-lg focus:outline-none cursor-pointer"
-              >
-                {MONTHS_ID.map((m, idx) => (
-                  <option key={m} value={idx} className="bg-white text-gray-900">
-                    {m}
-                  </option>
-                ))}
-              </select>
+            <div className="flex items-center gap-1.5 relative">
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Pilih Bulan"
+                  aria-haspopup="listbox"
+                  aria-expanded={openHeaderMenu === 'month'}
+                  onClick={() =>
+                    setOpenHeaderMenu((prev) => (prev === 'month' ? null : 'month'))
+                  }
+                  className="bg-[#FCEBF3] text-[#D81B60] text-[12.5px] font-bold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer hover:bg-[#f9dce9] transition"
+                >
+                  <span>{MONTHS_ID[viewMonth]}</span>
+                  <ChevronDown
+                    size={13}
+                    className={`transition-transform ${
+                      openHeaderMenu === 'month' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {openHeaderMenu === 'month' && (
+                  <div
+                    role="listbox"
+                    className="absolute left-0 top-9 w-36 max-h-48 overflow-y-auto rounded-xl border border-gray-100 bg-white shadow-lg py-1 z-50"
+                  >
+                    {MONTHS_ID.map((m, idx) => {
+                      const isActive = idx === viewMonth;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            setViewMonth(idx);
+                            setOpenHeaderMenu(null);
+                          }}
+                          className={`w-full px-3 py-1.5 text-left text-[12px] transition cursor-pointer ${
+                            isActive
+                              ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
+                              : 'text-gray-700 hover:bg-gray-50'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
 
-              <select
-                value={viewYear}
-                onChange={(e) => setViewYear(Number(e.target.value))}
-                className="bg-gray-100 text-gray-900 text-[12.5px] font-bold px-2.5 py-1.5 rounded-lg focus:outline-none cursor-pointer"
-              >
-                {yearsList.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Pilih Tahun"
+                  aria-haspopup="listbox"
+                  aria-expanded={openHeaderMenu === 'year'}
+                  onClick={() =>
+                    setOpenHeaderMenu((prev) => (prev === 'year' ? null : 'year'))
+                  }
+                  className="bg-gray-100 text-gray-900 text-[12.5px] font-bold px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 cursor-pointer hover:bg-gray-200 transition"
+                >
+                  <span>{viewYear}</span>
+                  <ChevronDown
+                    size={13}
+                    className={`transition-transform ${
+                      openHeaderMenu === 'year' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+                {openHeaderMenu === 'year' && (
+                  <div
+                    role="listbox"
+                    className="absolute left-0 top-9 w-24 max-h-48 overflow-y-auto rounded-xl border border-gray-100 bg-white shadow-lg py-1 z-50"
+                  >
+                    {yearsList.map((yr) => {
+                      const isActive = yr === viewYear;
+                      return (
+                        <button
+                          key={yr}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          onClick={() => {
+                            setViewYear(yr);
+                            setOpenHeaderMenu(null);
+                          }}
+                          className={`w-full px-3 py-1.5 text-left text-[12px] transition cursor-pointer ${
+                            isActive
+                              ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
+                              : 'text-gray-700 hover:bg-gray-50'
+                          }`}
+                        >
+                          {yr}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
 
             <div className="flex items-center gap-1">

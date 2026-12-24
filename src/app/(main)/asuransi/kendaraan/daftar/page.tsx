@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
@@ -24,11 +24,34 @@ import {
   formatRupiah,
 } from '@/lib/mockVehicleProducts';
 
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
+
+const DEFAULT_PLATE_CODES = [
+  'B', 'D', 'F', 'A', 'E', 'Z', 'H', 'G', 'AB', 'L', 'N', 'W',
+  'AD', 'AA', 'K', 'R', 'S', 'AG', 'AE', 'P', 'M', 'DK', 'DR', 'BG', 'BM', 'BK',
+];
+
+type VehicleProductItem = (typeof VEHICLE_PRODUCTS)[number] & {
+  logoColor?: string;
+  description?: string;
+  vehicleType?: string;
+  marketPrice?: number;
+  priceFrom?: number;
+  priceTo?: number;
+};
+
+interface VehicleMasterRow {
+  vehicle_type: string;
+  brand_name: string;
+  series_name: string;
+  model_name: string;
+  year: number;
+}
+
 function DaftarAsuransiKendaraanContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  // Data Kendaraan dari Query Params
   const [vehicleData, setVehicleData] = useState({
     jenis: searchParams.get('jenis') || 'SEDAN',
     plat: searchParams.get('plat') || 'B',
@@ -40,8 +63,86 @@ function DaftarAsuransiKendaraanContent() {
   });
 
   const [draftVehicle, setDraftVehicle] = useState(vehicleData);
+  const [products, setProducts] = useState<VehicleProductItem[]>([]);
+  const [marketPrice, setMarketPrice] = useState<number>(0);
+  const [loadingProducts, setLoadingProducts] = useState(true);
 
-  // Filter & Sort States
+  const [vehicleMasterRows, setVehicleMasterRows] = useState<VehicleMasterRow[]>([]);
+  const [plateCodeOptions, setPlateCodeOptions] = useState<string[]>(DEFAULT_PLATE_CODES);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingProducts(true);
+
+    const qs = new URLSearchParams({
+      jenis: vehicleData.jenis,
+      merk: vehicleData.merk,
+      model: vehicleData.model,
+      tipe: vehicleData.tipe,
+      tahun: vehicleData.tahun,
+    }).toString();
+
+    fetch(`${API_BASE}/api/v1/vehicles/products?${qs}`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        setMarketPrice(Number(payload?.market_price || 0));
+        const rows = Array.isArray(payload?.data) ? payload.data : [];
+        const normalized: VehicleProductItem[] = rows.map(
+          (row: Record<string, unknown>) => ({
+            id: String(row.id || ''),
+            name: String(row.name || 'Produk Asuransi Kendaraan'),
+            provider: String(row.provider || 'Mitra Asuransi'),
+            logo: String(row.logo || ''),
+            logoColor: String(row.logoColor || '#0284C7'),
+            vehicleType: String(row.vehicleType || ''),
+            marketPrice: Number(row.marketPrice || 0),
+            priceFrom: Number(row.priceFrom || 0),
+            priceTo: Number(row.priceTo || 0),
+            coverageCategory:
+              row.coverageCategory === 'Total Lost Only (TLO)'
+                ? 'Total Lost Only (TLO)'
+                : ('Comprehensive' as VehicleCoverageCategory),
+            coverageBadge: String(
+              row.coverageBadge || row.coverageCategory || 'Comprehensive'
+            ),
+            price: Number(row.price || 0),
+            originalPrice: Number(row.originalPrice || row.price || 0),
+            discountLabel: String(row.discountLabel || ''),
+            description: String(row.description || ''),
+            highlights: Array.isArray(row.highlights)
+              ? row.highlights.map(String)
+              : ['Bengkel Rekanan', 'Layanan Derek', 'Klaim Aplikasi'],
+            benefits: Array.isArray(row.benefits)
+              ? (row.benefits as {
+                  risk: string;
+                  coverage: string;
+                  isCheck?: boolean;
+                }[])
+              : [],
+          })
+        );
+        setProducts(normalized);
+      })
+      .catch(() => {
+        if (!active) return;
+        setProducts([]);
+      })
+      .finally(() => {
+        if (active) setLoadingProducts(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    vehicleData.jenis,
+    vehicleData.merk,
+    vehicleData.model,
+    vehicleData.tipe,
+    vehicleData.tahun,
+  ]);
+
   const [selectedCategory, setSelectedCategory] = useState<
     'Semua Kategori' | VehicleCoverageCategory
   >('Semua Kategori');
@@ -51,19 +152,103 @@ function DaftarAsuransiKendaraanContent() {
     'default'
   );
 
-  // UI Interactive States
   const [expandedBenefits, setExpandedBenefits] = useState<
     Record<string, boolean>
   >({});
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [isCompareView, setIsCompareView] = useState(false);
   const [activeCompareId, setActiveCompareId] = useState<string>('');
-  const [openCompareInfo, setOpenCompareInfo] = useState<Record<string, boolean>>({});
-
-  // Bottom Sheets
+  const [openCompareInfo, setOpenCompareInfo] = useState<
+    Record<string, boolean>
+  >({});
   const [activeSheet, setActiveSheet] = useState<
     'edit_vehicle' | 'category' | 'filter' | 'sort' | null
   >(null);
+
+  useEffect(() => {
+    if (activeSheet !== 'edit_vehicle') return;
+    let active = true;
+
+    Promise.all([
+      fetch(`${API_BASE}/api/v1/vehicles/master`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+      fetch(`${API_BASE}/api/v1/vehicles/options`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([masterPayload, optPayload]) => {
+      if (!active) return;
+      if (Array.isArray(masterPayload?.data)) {
+        setVehicleMasterRows(masterPayload.data);
+      }
+      if (
+        Array.isArray(optPayload?.data?.plate_codes) &&
+        optPayload.data.plate_codes.length > 0
+      ) {
+        setPlateCodeOptions(optPayload.data.plate_codes);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [activeSheet]);
+
+  const editOptions = useMemo(() => {
+    const uniq = (arr: string[]) =>
+      Array.from(new Set(arr.map((s) => s.trim()).filter(Boolean))).sort();
+
+    const byJenis = vehicleMasterRows.filter(
+      (r) =>
+        !vehicleData.jenis ||
+        r.vehicle_type.toLowerCase() === vehicleData.jenis.toLowerCase()
+    );
+    const merks = uniq(byJenis.map((r) => r.brand_name));
+
+    const byMerk = byJenis.filter(
+      (r) =>
+        !draftVehicle.merk ||
+        r.brand_name.toLowerCase() === draftVehicle.merk.toLowerCase()
+    );
+    const models = uniq(byMerk.map((r) => r.series_name || r.model_name));
+
+    const byModel = byMerk.filter(
+      (r) =>
+        !draftVehicle.model ||
+        r.series_name.toLowerCase() === draftVehicle.model.toLowerCase() ||
+        r.model_name.toLowerCase() === draftVehicle.model.toLowerCase()
+    );
+    const tipes = uniq(byModel.map((r) => r.model_name));
+
+    const byTipe = byModel.filter(
+      (r) =>
+        !draftVehicle.tipe ||
+        r.model_name.toLowerCase() === draftVehicle.tipe.toLowerCase()
+    );
+    const tahuns = Array.from(
+      new Set(byTipe.map((r) => String(r.year || '')).filter(Boolean))
+    ).sort((a, b) => Number(b) - Number(a));
+
+    return {
+      merks: merks.length > 0 ? merks : VEHICLE_FORM_OPTIONS.merk,
+      models: models.length > 0 ? models : [draftVehicle.model].filter(Boolean),
+      tipes: tipes.length > 0 ? tipes : VEHICLE_FORM_OPTIONS.tipeByModel.default,
+      tahuns: tahuns.length > 0 ? tahuns : VEHICLE_FORM_OPTIONS.tahun,
+    };
+  }, [
+    vehicleMasterRows,
+    vehicleData.jenis,
+    draftVehicle.merk,
+    draftVehicle.model,
+    draftVehicle.tipe,
+  ]);
+
+  const companyOptions = useMemo(() => {
+    const names = Array.from(
+      new Set(products.map((p) => p.provider).filter(Boolean))
+    );
+    return names.length > 0 ? names : INSURANCE_COMPANIES;
+  }, [products]);
 
   const toggleBenefit = (id: string) => {
     setExpandedBenefits((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -77,23 +262,23 @@ function DaftarAsuransiKendaraanContent() {
     });
   };
 
-  const filteredProducts = VEHICLE_PRODUCTS.filter((item) => {
-    const matchCategory =
-      selectedCategory === 'Semua Kategori' ||
-      item.coverageCategory === selectedCategory;
-    const matchCompany =
-      selectedCompanies.length === 0 ||
-      selectedCompanies.includes(item.provider);
-    return matchCategory && matchCompany;
-  }).sort((a, b) => {
-    if (sortBy === 'lowest') return a.price - b.price;
-    if (sortBy === 'highest') return b.price - a.price;
-    return 0;
-  });
+  const filteredProducts = products
+    .filter((item) => {
+      const matchCategory =
+        selectedCategory === 'Semua Kategori' ||
+        item.coverageCategory === selectedCategory;
+      const matchCompany =
+        selectedCompanies.length === 0 ||
+        selectedCompanies.includes(item.provider);
+      return matchCategory && matchCompany;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'lowest') return a.price - b.price;
+      if (sortBy === 'highest') return b.price - a.price;
+      return 0;
+    });
 
-  const comparedProducts = VEHICLE_PRODUCTS.filter((p) =>
-    compareIds.includes(p.id)
-  );
+  const comparedProducts = products.filter((p) => compareIds.includes(p.id));
 
   const vehicleSummaryText = `${vehicleData.plat}, ${
     vehicleData.merk.charAt(0) + vehicleData.merk.slice(1).toLowerCase()
@@ -104,21 +289,21 @@ function DaftarAsuransiKendaraanContent() {
 
   const queryVehicle = new URLSearchParams(vehicleData).toString();
 
-  /* ==========================================================================
-   * LAYAR FULL-SCREEN: PERBANDINGAN PRODUK ASURANSI (GAMBAR 3, 4, & 5 FIGMA)
-   * ======================================================================== */
   if (isCompareView) {
     const currentProduct =
       comparedProducts.find((p) => p.id === activeCompareId) ||
       comparedProducts[0] ||
-      VEHICLE_PRODUCTS[0];
+      products[0];
+
+    if (!currentProduct) {
+      return null;
+    }
 
     const isTlo = currentProduct.coverageCategory === 'Total Lost Only (TLO)';
 
     return (
       <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between">
         <div>
-          {/* Top Bar Putih */}
           <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
             <div className="max-w-3xl mx-auto px-4 md:px-6 h-14 flex items-center gap-3">
               <button
@@ -134,7 +319,6 @@ function DaftarAsuransiKendaraanContent() {
             </div>
           </header>
 
-          {/* 3 Slot Kartu Produk di Bagian Atas */}
           <div className="bg-white border-b border-gray-100 py-3.5 px-4 md:px-6">
             <div className="max-w-3xl mx-auto grid grid-cols-3 gap-2.5">
               {[0, 1, 2].map((slotIdx) => {
@@ -169,7 +353,6 @@ function DaftarAsuransiKendaraanContent() {
                         : 'bg-white border border-gray-200 hover:border-gray-300'
                     }`}
                   >
-                    {/* Tombol Hapus Slot (x) */}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -190,9 +373,10 @@ function DaftarAsuransiKendaraanContent() {
                     </button>
 
                     <div className="h-9 flex items-center justify-center mt-1">
-                      <img
-                        src={item.logo}
-                        alt={item.name}
+                      <ProductLogo
+                        logo={item.logo}
+                        provider={item.provider}
+                        color={item.logoColor}
                         className="max-h-7 max-w-[70px] object-contain"
                       />
                     </div>
@@ -202,8 +386,10 @@ function DaftarAsuransiKendaraanContent() {
                     </p>
 
                     <p className="text-[10.5px] font-bold text-gray-900 mt-0.5">
-                      {formatRupiah(item.price)}
-                      <span className="font-normal">/Tahun</span>
+                      {item.price > 0 ? formatRupiah(item.price) : 'Sesuai Polis'}
+                      {item.price > 0 && (
+                        <span className="font-normal">/Tahun</span>
+                      )}
                     </p>
                   </div>
                 );
@@ -212,7 +398,6 @@ function DaftarAsuransiKendaraanContent() {
           </div>
 
           <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4 space-y-3.5">
-            {/* 2 Kartu Info Singkat: Periode Perlindungan & Kisaran harga mobil */}
             <div className="grid grid-cols-2 gap-3">
               <div className="bg-white rounded-2xl p-3.5 shadow-2xs border border-gray-100">
                 <p className="text-[11.5px] text-gray-500">
@@ -227,12 +412,11 @@ function DaftarAsuransiKendaraanContent() {
                   Kisaran harga mobil
                 </p>
                 <p className="text-[14px] font-bold text-gray-900 mt-1">
-                  Rp 583.200.000
+                  {marketPrice > 0 ? formatRupiah(marketPrice) : 'Belum tersedia'}
                 </p>
               </div>
             </div>
 
-            {/* Tabel Magenta 1: Jaminan Perlindungan Asuransi Kendaraan */}
             <div className="rounded-2xl overflow-hidden shadow-2xs border border-gray-100">
               <div
                 className="text-white text-[13px] font-bold px-4 py-3"
@@ -281,33 +465,6 @@ function DaftarAsuransiKendaraanContent() {
               </div>
             </div>
 
-            {/* Tabel Magenta 2: Fitur */}
-            <div className="rounded-2xl overflow-hidden shadow-2xs border border-gray-100">
-              <div
-                className="text-white text-[13px] font-bold px-4 py-3"
-                style={{
-                  background:
-                    'linear-gradient(90deg, #B81260 0%, #DF1B6B 100%)',
-                }}
-              >
-                Fitur
-              </div>
-              <div className="bg-white divide-y divide-gray-100 text-[12.5px] text-gray-800">
-                {[
-                  'Tersedia bengkel rekanan',
-                  'Layanan derek gratis',
-                  'Tanpa Survey',
-                  'Emergency Road Assistance 24 jam',
-                  'Hotline 24 jam',
-                ].map((fitur) => (
-                  <div key={fitur} className="px-4 py-3">
-                    {fitur}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* 3 Kartu Accordion: Syarat dan Ketentuan, Pengecualian, Cara Klaim */}
             <div className="space-y-2.5">
               {[
                 {
@@ -364,7 +521,6 @@ function DaftarAsuransiKendaraanContent() {
           </div>
         </div>
 
-        {/* Tombol Kuning Bawah: Beli Asuransi Ini */}
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-6 pb-6">
           <button
             type="button"
@@ -382,9 +538,6 @@ function DaftarAsuransiKendaraanContent() {
     );
   }
 
-  /* ==========================================================================
-   * LAYAR UTAMA: DAFTAR ASURANSI KENDARAAN (GAMBAR 1 & 2 FIGMA)
-   * ======================================================================== */
   return (
     <div className="min-h-dvh bg-[#F7F7F7] flex flex-col pb-24">
       <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
@@ -403,7 +556,6 @@ function DaftarAsuransiKendaraanContent() {
       </header>
 
       <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4">
-        {/* 2 Pill Bar Atas */}
         <div className="grid grid-cols-2 gap-2.5 mb-3">
           <button
             type="button"
@@ -436,7 +588,6 @@ function DaftarAsuransiKendaraanContent() {
           </button>
         </div>
 
-        {/* Pill Hapus Filter (Muncul saat filter perusahaan asuransi aktif) */}
         {selectedCompanies.length > 0 && (
           <div className="mb-3">
             <button
@@ -450,173 +601,178 @@ function DaftarAsuransiKendaraanContent() {
           </div>
         )}
 
-        <p className="text-[12.5px] text-gray-800 mb-3">
-          Menampilkan{' '}
-          <span className="font-bold">{filteredProducts.length}</span> Asuransi
-          Kendaraan
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-[12.5px] text-gray-800">
+          <p>
+            {loadingProducts ? (
+              'Memuat daftar Asuransi Kendaraan...'
+            ) : (
+              <>
+                Menampilkan{' '}
+                <span className="font-bold">{filteredProducts.length}</span>{' '}
+                Asuransi Kendaraan ({vehicleData.jenis})
+              </>
+            )}
+          </p>
+          {marketPrice > 0 && (
+            <span className="text-[11.5px] text-gray-600">
+              Harga pasar: <strong>{formatRupiah(marketPrice)}</strong>
+            </span>
+          )}
+        </div>
 
-        <div className="space-y-3.5">
-          {filteredProducts.map((product) => {
-            const isBenefitOpen = !!expandedBenefits[product.id];
-            const isCompared = compareIds.includes(product.id);
-
-            return (
+        {loadingProducts ? (
+          <div className="space-y-3.5">
+            {[0, 1, 2].map((i) => (
               <div
-                key={product.id}
-                className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100"
-              >
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <span className="bg-[#FCEBF3] text-[#D81B60] text-[11px] font-semibold px-3 py-1 rounded-full">
-                    {product.coverageBadge}
-                  </span>
+                key={i}
+                className="h-44 rounded-2xl bg-white border border-gray-100 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : filteredProducts.length === 0 ? (
+          <div className="bg-white rounded-2xl p-8 text-center border border-gray-100">
+            <p className="text-[13.5px] font-semibold text-gray-800">
+              Belum ada produk yang cocok untuk jenis dan kisaran harga kendaraan ini.
+            </p>
+            <p className="text-[12px] text-gray-500 mt-1">
+              Pastikan di backoffice ada produk aktif dengan jenis kendaraan & rentang harga yang sesuai.
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3.5">
+            {filteredProducts.map((product) => {
+              const isBenefitOpen = !!expandedBenefits[product.id];
+              const isCompared = compareIds.includes(product.id);
 
-                  <button
-                    type="button"
-                    onClick={() => toggleCompare(product.id)}
-                    className={`flex items-center gap-2 px-3 py-1 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
-                      isCompared
-                        ? 'bg-[#FCEBF3] border-[#D81B60] text-[#D81B60]'
-                        : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
-                    }`}
-                  >
-                    <span>Bandingkan</span>
-                    <span
-                      className={`w-4 h-4 rounded flex items-center justify-center border ${
+              return (
+                <div
+                  key={product.id}
+                  className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100"
+                >
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <span className="bg-[#FCEBF3] text-[#D81B60] text-[11px] font-semibold px-3 py-1 rounded-full">
+                      {product.coverageBadge}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleCompare(product.id)}
+                      className={`flex items-center gap-2 px-3 py-1 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
                         isCompared
-                          ? 'bg-[#D81B60] border-[#D81B60] text-white'
-                          : 'bg-white border-gray-300'
+                          ? 'bg-[#FCEBF3] border-[#D81B60] text-[#D81B60]'
+                          : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
                       }`}
                     >
-                      {isCompared && <Check size={11} strokeWidth={3} />}
-                    </span>
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-3 pb-3.5 border-b border-gray-100">
-                  <div className="w-15 h-11 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
-                    <img
-                      src={product.logo}
-                      alt={product.provider}
-                      className="max-h-7 max-w-full object-contain"
-                    />
+                      <span>Bandingkan</span>
+                      <span
+                        className={`w-4 h-4 rounded flex items-center justify-center border ${
+                          isCompared
+                            ? 'bg-[#D81B60] border-[#D81B60] text-white'
+                            : 'bg-white border-gray-300'
+                        }`}
+                      >
+                        {isCompared && <Check size={11} strokeWidth={3} />}
+                      </span>
+                    </button>
                   </div>
-                  <h2 className="text-[14.5px] font-bold text-gray-900">
-                    {product.name}
-                  </h2>
-                </div>
 
-                <div className="flex flex-wrap gap-2 py-3 border-b border-gray-100">
-                  {product.highlights.map((hl) => (
-                    <span
-                      key={hl}
-                      className="inline-flex items-center gap-1.5 bg-gray-50 text-gray-800 text-[11px] font-medium px-2.5 py-1 rounded-full"
-                    >
-                      <span className="w-3.5 h-3.5 rounded-full bg-[#2E7D32] text-white flex items-center justify-center shrink-0">
-                        <Check size={9} strokeWidth={3} />
-                      </span>
-                      <span>{hl}</span>
-                    </span>
-                  ))}
-                </div>
-
-                <div className="py-3 flex items-end justify-between gap-2">
-                  <span className="text-[13px] font-medium text-gray-800">
-                    Premi
-                  </span>
-                  <div className="text-right">
-                    <div className="flex items-center justify-end gap-1.5 text-[11px]">
-                      <span className="text-gray-400 line-through">
-                        {formatRupiah(product.originalPrice)}
-                      </span>
-                      <span className="text-[#D81B60] font-semibold">
-                        {product.discountLabel}
-                      </span>
+                  <div className="flex items-center gap-3 pb-3.5 border-b border-gray-100">
+                    <div className="w-15 h-11 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
+                      <ProductLogo
+                        logo={product.logo}
+                        provider={product.provider}
+                        color={product.logoColor}
+                        className="max-h-7 max-w-full object-contain"
+                      />
                     </div>
-                    <p className="text-[15.5px] font-bold text-gray-900 mt-0.5">
-                      {formatRupiah(product.price)}
-                      <span className="text-[12px] font-normal text-gray-600">
-                        / Tahun
-                      </span>
-                    </p>
+                    <h2 className="text-[14.5px] font-bold text-gray-900">
+                      {product.name}
+                    </h2>
                   </div>
-                </div>
 
-                <div className="grid grid-cols-2 gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => toggleBenefit(product.id)}
-                    className="h-[40px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[12.5px] flex items-center justify-center gap-1.5 transition cursor-pointer"
-                  >
-                    <span>Lihat Manfaat Polis</span>
-                    {isBenefitOpen ? (
-                      <ChevronUp size={15} />
-                    ) : (
-                      <ChevronDown size={15} />
-                    )}
-                  </button>
+                  <div className="flex flex-wrap gap-2 py-3 border-b border-gray-100">
+                    {product.highlights.map((hl) => (
+                      <span
+                        key={hl}
+                        className="inline-flex items-center gap-1.5 bg-gray-50 text-gray-800 text-[11px] font-medium px-2.5 py-1 rounded-full"
+                      >
+                        <span className="w-3.5 h-3.5 rounded-full bg-[#2E7D32] text-white flex items-center justify-center shrink-0">
+                          <Check size={9} strokeWidth={3} />
+                        </span>
+                        <span>{hl}</span>
+                      </span>
+                    ))}
+                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      router.push(
-                        `/asuransi/kendaraan/${product.id}/beli?${queryVehicle}`
-                      )
-                    }
-                    className="h-[40px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[12.5px] transition cursor-pointer"
-                  >
-                    Beli Sekarang
-                  </button>
-                </div>
-
-                {isBenefitOpen && (
-                  <div className="mt-3.5 rounded-xl overflow-hidden border border-gray-100">
-                    <div
-                      className="text-white text-[12.5px] font-bold px-3.5 py-2.5"
-                      style={{
-                        background:
-                          'linear-gradient(90deg, #B81260 0%, #DF1B6B 100%)',
-                      }}
-                    >
-                      Manfaat yang kamu dapat
+                  <div className="py-3 flex items-end justify-between gap-2">
+                    <span className="text-[13px] font-medium text-gray-800">
+                      Premi
+                    </span>
+                    <div className="text-right">
+                      <p className="text-[15.5px] font-bold text-gray-900 mt-0.5">
+                        {product.price > 0
+                          ? formatRupiah(product.price)
+                          : 'Sesuai Polis'}
+                        {product.price > 0 && (
+                          <span className="text-[12px] font-normal text-gray-600">
+                            / Tahun
+                          </span>
+                        )}
+                      </p>
                     </div>
-                    <div className="bg-white divide-y divide-gray-100 text-[12px]">
-                      <div className="px-3.5 py-2.5 flex items-center justify-between font-bold text-gray-900">
-                        <span>Risiko yang dijamin</span>
-                        <span>Jaminan</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleBenefit(product.id)}
+                      className="h-[40px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[12.5px] flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <span>Lihat Manfaat Polis</span>
+                      {isBenefitOpen ? (
+                        <ChevronUp size={15} />
+                      ) : (
+                        <ChevronDown size={15} />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        router.push(
+                          `/asuransi/kendaraan/${product.id}/beli?${queryVehicle}`
+                        )
+                      }
+                      className="h-[40px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[12.5px] transition cursor-pointer"
+                    >
+                      Beli Sekarang
+                    </button>
+                  </div>
+
+                  {isBenefitOpen && (
+                    <div className="mt-3.5 rounded-xl overflow-hidden border border-gray-100">
+                      <div
+                        className="text-white text-[12.5px] font-bold px-3.5 py-2.5"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, #B81260 0%, #DF1B6B 100%)',
+                        }}
+                      >
+                        Manfaat yang kamu dapat
                       </div>
-                      {product.benefits.map((b, i) => (
-                        <div
-                          key={i}
-                          className="px-3.5 py-2.5 flex items-center justify-between gap-3"
-                        >
-                          <span className="text-gray-700">{b.risk}</span>
-                          {b.isCheck ? (
-                            <span className="inline-flex items-center gap-1 font-semibold text-gray-900 shrink-0">
-                              <Check
-                                size={14}
-                                className="text-[#2E7D32]"
-                                strokeWidth={2.5}
-                              />
-                              <span>{b.coverage}</span>
-                            </span>
-                          ) : (
-                            <span className="font-semibold text-gray-900 text-right">
-                              {b.coverage}
-                            </span>
-                          )}
-                        </div>
-                      ))}
+                      <div className="bg-white px-3.5 py-3 text-[12px] text-gray-700 leading-relaxed">
+                        {product.description ||
+                          'Perlindungan menyeluruh sesuai ketentuan polis.'}
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* STICKY FOOTER: TRAY BANDINGKAN ATAU BAR FILTER & URUTKAN */}
       {compareIds.length > 0 ? (
         <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 shadow-[0_-6px_24px_rgba(0,0,0,0.08)] z-30">
           <div className="max-w-3xl mx-auto">
@@ -650,9 +806,10 @@ function DaftarAsuransiKendaraanContent() {
                     >
                       <X size={10} strokeWidth={3} />
                     </button>
-                    <img
-                      src={item.logo}
-                      alt={item.name}
+                    <ProductLogo
+                      logo={item.logo}
+                      provider={item.provider}
+                      color={item.logoColor}
                       className="h-5 object-contain mb-1"
                     />
                     <p className="text-[10.5px] font-medium text-gray-900 line-clamp-1">
@@ -721,7 +878,6 @@ function DaftarAsuransiKendaraanContent() {
         </div>
       )}
 
-      {/* BOTTOM SHEET FILTER PERUSAHAAN ASURANSI */}
       {activeSheet === 'filter' && (
         <div className="fixed inset-0 bg-black/55 z-50 flex items-end md:items-center justify-center">
           <div className="w-full max-w-md bg-white rounded-t-3xl md:rounded-2xl p-5 max-h-[85vh] flex flex-col">
@@ -735,13 +891,11 @@ function DaftarAsuransiKendaraanContent() {
                 <X size={20} />
               </button>
             </div>
-
             <p className="text-[13.5px] font-bold text-gray-900 mb-3">
               Perusahaan Asuransi
             </p>
-
             <div className="flex-1 overflow-y-auto space-y-3.5 pr-1">
-              {INSURANCE_COMPANIES.map((company) => {
+              {companyOptions.map((company) => {
                 const checked = draftCompanies.includes(company);
                 return (
                   <label
@@ -771,7 +925,6 @@ function DaftarAsuransiKendaraanContent() {
                 );
               })}
             </div>
-
             <div className="grid grid-cols-2 gap-3 pt-5 mt-4">
               <button
                 type="button"
@@ -795,7 +948,6 @@ function DaftarAsuransiKendaraanContent() {
         </div>
       )}
 
-      {/* BOTTOM SHEET KATEGORI ASURANSI KENDARAAN */}
       {activeSheet === 'category' && (
         <div className="fixed inset-0 bg-black/55 z-50 flex items-end md:items-center justify-center">
           <div className="w-full max-w-md bg-white rounded-t-3xl md:rounded-2xl p-5">
@@ -811,7 +963,6 @@ function DaftarAsuransiKendaraanContent() {
                 <X size={20} />
               </button>
             </div>
-
             <div className="space-y-4 pb-2">
               {(
                 [
@@ -851,7 +1002,6 @@ function DaftarAsuransiKendaraanContent() {
         </div>
       )}
 
-      {/* BOTTOM SHEET UBAH DATA KENDARAAN */}
       {activeSheet === 'edit_vehicle' && (
         <div className="fixed inset-0 bg-black/55 z-50 flex items-end md:items-center justify-center">
           <div className="w-full max-w-md bg-white rounded-t-3xl md:rounded-2xl p-5 max-h-[88vh] flex flex-col">
@@ -867,57 +1017,60 @@ function DaftarAsuransiKendaraanContent() {
                 <X size={20} />
               </button>
             </div>
-
             <div className="flex-1 overflow-y-auto space-y-3 pr-0.5">
+              <SheetSelect
+                label="Merk Mobil"
+                value={draftVehicle.merk}
+                options={editOptions.merks}
+                onChange={(val) =>
+                  setDraftVehicle({
+                    ...draftVehicle,
+                    merk: val,
+                    model: '',
+                    tipe: '',
+                    tahun: '',
+                  })
+                }
+              />
               <SheetSelect
                 label="Model Mobil"
                 value={draftVehicle.model}
-                options={
-                  VEHICLE_FORM_OPTIONS.modelByMerk[draftVehicle.merk] || [
-                    'TOYOTA INNOVA',
-                  ]
-                }
+                options={editOptions.models}
                 onChange={(val) =>
-                  setDraftVehicle({ ...draftVehicle, model: val })
+                  setDraftVehicle({
+                    ...draftVehicle,
+                    model: val,
+                    tipe: '',
+                    tahun: '',
+                  })
                 }
               />
               <SheetSelect
                 label="Tipe Mobil"
                 value={draftVehicle.tipe}
-                options={
-                  VEHICLE_FORM_OPTIONS.tipeByModel[draftVehicle.model] ||
-                  VEHICLE_FORM_OPTIONS.tipeByModel.default
-                }
+                options={editOptions.tipes}
                 onChange={(val) =>
-                  setDraftVehicle({ ...draftVehicle, tipe: val })
+                  setDraftVehicle({ ...draftVehicle, tipe: val, tahun: '' })
                 }
               />
               <SheetSelect
                 label="Plat Mobil"
                 value={draftVehicle.plat}
-                options={VEHICLE_FORM_OPTIONS.plat}
+                options={plateCodeOptions}
+                allowCustomInput
                 onChange={(val) =>
-                  setDraftVehicle({ ...draftVehicle, plat: val })
-                }
-              />
-              <SheetSelect
-                label="Merk Mobil"
-                value={draftVehicle.merk}
-                options={VEHICLE_FORM_OPTIONS.merk}
-                onChange={(val) =>
-                  setDraftVehicle({ ...draftVehicle, merk: val })
+                  setDraftVehicle({ ...draftVehicle, plat: val.toUpperCase() })
                 }
               />
               <SheetSelect
                 label="Tahun Mobil"
                 value={draftVehicle.tahun}
-                options={VEHICLE_FORM_OPTIONS.tahun}
+                options={editOptions.tahuns}
                 onChange={(val) =>
                   setDraftVehicle({ ...draftVehicle, tahun: val })
                 }
               />
             </div>
-
             <div className="grid grid-cols-2 gap-3 pt-5 mt-3">
               <button
                 type="button"
@@ -929,8 +1082,14 @@ function DaftarAsuransiKendaraanContent() {
               <button
                 type="button"
                 onClick={() => {
-                  setVehicleData(draftVehicle);
+                  const normalized = {
+                    ...draftVehicle,
+                    plat: draftVehicle.plat.trim().toUpperCase(),
+                  };
+                  setVehicleData(normalized);
                   setActiveSheet(null);
+                  const nextQs = new URLSearchParams(normalized).toString();
+                  router.replace(`/asuransi/kendaraan/daftar?${nextQs}`);
                 }}
                 className="h-[44px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
               >
@@ -941,7 +1100,6 @@ function DaftarAsuransiKendaraanContent() {
         </div>
       )}
 
-      {/* BOTTOM SHEET URUTKAN */}
       {activeSheet === 'sort' && (
         <div className="fixed inset-0 bg-black/55 z-50 flex items-end md:items-center justify-center">
           <div className="w-full max-w-md bg-white rounded-t-3xl md:rounded-2xl p-5">
@@ -955,7 +1113,6 @@ function DaftarAsuransiKendaraanContent() {
                 <X size={20} />
               </button>
             </div>
-
             <div className="space-y-4 pb-2">
               {[
                 { key: 'default', label: 'Rekomendasi Terbaik' },
@@ -996,33 +1153,179 @@ function DaftarAsuransiKendaraanContent() {
   );
 }
 
+function ProductLogo({
+  logo,
+  provider,
+  color,
+  className,
+}: {
+  logo: string;
+  provider: string;
+  color?: string;
+  className?: string;
+}) {
+  const [broken, setBroken] = useState(false);
+
+  useEffect(() => {
+    setBroken(false);
+  }, [logo]);
+
+  const isUrl =
+    logo.startsWith('/') ||
+    logo.startsWith('http://') ||
+    logo.startsWith('https://') ||
+    logo.startsWith('data:');
+
+  if (isUrl && !broken) {
+    return (
+      <img
+        src={logo}
+        alt={provider}
+        onError={() => setBroken(true)}
+        className={className}
+      />
+    );
+  }
+
+  const initials = (provider || 'AS')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('');
+
+  return (
+    <span
+      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[10px] font-extrabold text-white"
+      style={{ backgroundColor: color || '#0284C7' }}
+    >
+      {initials || 'AS'}
+    </span>
+  );
+}
+
 function SheetSelect({
   label,
   value,
   options,
   onChange,
+  allowCustomInput = false,
 }: {
   label: string;
   value: string;
   options: string[];
   onChange: (val: string) => void;
+  allowCustomInput?: boolean;
 }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const cleanVal = value.trim().toUpperCase();
+  const filtered =
+    allowCustomInput && cleanVal
+      ? options.filter((o) => o.toUpperCase().startsWith(cleanVal))
+      : options;
+
   return (
-    <div className="bg-white rounded-xl px-4 py-2.5 border border-gray-200">
-      <label className="block text-[10.5px] text-gray-400 mb-0.5">
-        {label}
-      </label>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full text-[13px] font-medium text-gray-900 bg-transparent focus:outline-none cursor-pointer"
-      >
-        {options.map((opt) => (
-          <option key={opt} value={opt}>
-            {opt}
-          </option>
-        ))}
-      </select>
+    <div className="relative" ref={containerRef}>
+      {allowCustomInput ? (
+        <div
+          onClick={() => setIsOpen(true)}
+          className={`bg-white rounded-xl px-4 h-[54px] border transition-all flex items-center justify-between gap-2 cursor-text ${
+            isOpen
+              ? 'border-[#D81B60] ring-2 ring-[#D81B60]/15'
+              : 'border-gray-200 hover:border-gray-300'
+          }`}
+        >
+          <div className="min-w-0 flex-1 flex flex-col justify-center">
+            <span className="block text-[10.5px] text-gray-400 leading-none mb-1">
+              {label}
+            </span>
+            <input
+              type="text"
+              maxLength={12}
+              value={value}
+              onFocus={() => setIsOpen(true)}
+              onChange={(e) =>
+                onChange(
+                  e.target.value.replace(/[^a-zA-Z0-9\s]/g, '').toUpperCase()
+                )
+              }
+              className="w-full text-[13px] font-medium text-gray-900 bg-transparent focus:outline-none"
+            />
+          </div>
+          <ChevronDown
+            size={17}
+            className={`shrink-0 transition-transform ${
+              isOpen ? 'rotate-180 text-[#D81B60]' : 'text-gray-600'
+            }`}
+          />
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setIsOpen((prev) => !prev)}
+          className={`w-full text-left bg-white rounded-xl px-4 h-[54px] border transition-all flex items-center justify-between cursor-pointer ${
+            isOpen
+              ? 'border-[#D81B60] ring-2 ring-[#D81B60]/15'
+              : 'border-gray-200 hover:border-gray-300'
+          }`}
+        >
+          <div className="min-w-0 pr-2">
+            <span className="block text-[10.5px] text-gray-400 leading-none mb-1">
+              {label}
+            </span>
+            <span className="block text-[13px] font-medium text-gray-900 truncate">
+              {value || `Pilih ${label}`}
+            </span>
+          </div>
+          <ChevronDown
+            size={17}
+            className={`shrink-0 transition-transform ${
+              isOpen ? 'rotate-180 text-[#D81B60]' : 'text-gray-600'
+            }`}
+          />
+        </button>
+      )}
+
+      {isOpen && filtered.length > 0 && (
+        <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl shadow-[0_10px_25px_rgba(0,0,0,0.12)] border border-gray-100 py-1.5 z-50 max-h-48 overflow-y-auto">
+          {filtered.map((opt) => {
+            const isSelected = value.toUpperCase() === opt.toUpperCase();
+            return (
+              <button
+                key={opt}
+                type="button"
+                onClick={() => {
+                  onChange(opt);
+                  setIsOpen(false);
+                }}
+                className={`w-full px-4 py-2 text-left text-[13px] flex items-center justify-between cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
+                    : 'text-gray-700 hover:bg-gray-50 font-medium'
+                }`}
+              >
+                <span className="truncate pr-2">{opt}</span>
+                {isSelected && <Check size={14} className="text-[#D81B60]" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

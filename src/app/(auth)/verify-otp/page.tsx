@@ -29,10 +29,8 @@ export default function VerifyOtpPage() {
     }
   }, []);
 
-  // Cek apakah semua 6 kotak OTP sudah terisi
   const isOtpComplete = otp.every((digit) => digit !== '');
 
-  // Hitung mundur 00:58
   useEffect(() => {
     if (timer <= 0) return;
     const interval = setInterval(() => {
@@ -47,7 +45,6 @@ export default function VerifyOtpPage() {
     newOtp[index] = value.slice(-1);
     setOtp(newOtp);
 
-    // Pindah otomatis ke kotak berikutnya
     if (value && index < 5) {
       inputRefs.current[index + 1]?.focus();
     }
@@ -59,7 +56,6 @@ export default function VerifyOtpPage() {
     }
   };
 
-  // Support paste 6 digit sekaligus
   const handlePaste = (e: React.ClipboardEvent) => {
     e.preventDefault();
     const pasted = e.clipboardData.getData('text').replace(/\D/g, '').slice(0, 6);
@@ -123,12 +119,10 @@ export default function VerifyOtpPage() {
         background: 'linear-gradient(180deg, #830958 0%, #9E0E5B 55%, #B01260 100%)',
       }}
     >
-      {/* Wrapper responsif */}
       <form
         onSubmit={handleVerify}
         className="w-full max-w-[380px] flex-1 flex flex-col justify-between items-center text-white"
       >
-        {/* Bagian Atas & Tengah */}
         <div className="w-full flex flex-col items-center text-center pt-10 md:pt-16">
           <h1 className="text-[19px] font-bold tracking-tight mb-4">
             Masukkan Kode OTP
@@ -147,7 +141,6 @@ export default function VerifyOtpPage() {
             </div>
           )}
 
-          {/* 6 Kotak Input OTP Ungu Muda */}
           <div
             onPaste={handlePaste}
             className="w-full grid grid-cols-6 gap-2.5 mb-12"
@@ -169,13 +162,11 @@ export default function VerifyOtpPage() {
             ))}
           </div>
 
-          {/* Info Belum Menerima OTP */}
           <p className="text-[12px] text-white/95 mb-4">
             Belum menerima OTP ?
           </p>
 
           {timer > 0 ? (
-            /* State 1: Saat Timer Masih Jalan */
             <div className="flex flex-col items-center">
               <p className="text-[12px] text-white/95 mb-2">
                 Kirim ulang dalam
@@ -185,7 +176,6 @@ export default function VerifyOtpPage() {
               </span>
             </div>
           ) : (
-            /* State 2: Saat Timer Habis (00:00) -> Muncul Kirim Ulang atau Ganti Nomor Telepon */
             <div className="flex flex-col items-center space-y-2.5 mt-1">
               <button
                 type="button"
@@ -207,7 +197,6 @@ export default function VerifyOtpPage() {
           )}
         </div>
 
-        {/* Tombol Verifikasi di Bagian Bawah */}
         <div className="w-full pt-8">
           <button
             type="submit"
@@ -223,7 +212,6 @@ export default function VerifyOtpPage() {
         </div>
       </form>
 
-      {/* Modal / Pop-up Pendaftaran Akun Berhasil */}
       {showSuccessModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-end md:items-center justify-center">
           <div className="w-full md:max-w-[390px] bg-white rounded-t-[28px] md:rounded-3xl px-6 pt-10 pb-8 flex flex-col items-center text-center shadow-xl">

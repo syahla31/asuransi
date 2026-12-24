@@ -1,18 +1,33 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Eye, EyeOff } from 'lucide-react';
-import { loginParticipant, saveParticipantSession } from '@/lib/api';
+import {
+  loginParticipant,
+  sanitizeRedirectPath,
+  saveParticipantSession,
+} from '@/lib/api';
 
-export default function LoginPage() {
+function LoginPageContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const redirectTarget = sanitizeRedirectPath(searchParams.get('redirect'));
+  const reason = searchParams.get('reason');
+
   const [phoneNumber, setPhoneNumber] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const infoMsg =
+    reason === 'idle'
+      ? 'Sesi Anda telah berakhir karena tidak ada aktivitas selama 30 menit. Silakan masuk kembali.'
+      : reason === 'session_expired'
+        ? 'Sesi login Anda tidak valid atau telah berakhir. Silakan masuk kembali.'
+        : '';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -25,7 +40,7 @@ export default function LoginPage() {
         password,
       });
       saveParticipantSession(res);
-      router.push('/');
+      router.replace(redirectTarget);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -46,7 +61,6 @@ export default function LoginPage() {
       }}
     >
       <div className="w-full max-w-[380px] flex flex-col items-center">
-        {/* Header Teks di Atas Logo */}
         <div className="text-center text-white mb-16 px-2">
           <h1 className="text-[20px] font-bold tracking-tight mb-2">
             Proteksi Online
@@ -58,9 +72,7 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* Card Form Ungu Muda Mengambang */}
         <div className="w-full bg-[#C47BA3]/95 rounded-[20px] px-5 pt-14 pb-9 relative shadow-lg">
-          {/* Logo Perisai asli menumpuk di garis atas card */}
           <div className="absolute -top-14 left-1/2 -translate-x-1/2 w-[92px] h-[92px] flex items-center justify-center">
             <img
               src="/images/logo.svg"
@@ -76,6 +88,12 @@ export default function LoginPage() {
             </p>
           </div>
 
+          {infoMsg && !errorMsg && (
+            <div className="mb-4 rounded-[10px] bg-amber-400/20 border border-amber-200/70 px-3.5 py-2.5 text-[12px] text-white text-center">
+              {infoMsg}
+            </div>
+          )}
+
           {errorMsg && (
             <div className="mb-4 rounded-[10px] bg-red-500/20 border border-red-200/60 px-3.5 py-2.5 text-[12px] text-white text-center">
               {errorMsg}
@@ -83,7 +101,6 @@ export default function LoginPage() {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Input 1: Nomor Telepon */}
             <div className="bg-white rounded-[10px] px-4 h-[52px] flex items-center shadow-xs">
               <input
                 type="tel"
@@ -95,7 +112,6 @@ export default function LoginPage() {
               />
             </div>
 
-            {/* Input 2: Kata Sandi */}
             <div className="bg-white rounded-[10px] px-4 h-[52px] flex items-center justify-between shadow-xs">
               <input
                 type={showPass ? 'text' : 'password'}
@@ -114,7 +130,6 @@ export default function LoginPage() {
               </button>
             </div>
 
-            {/* Link Lupa Kata Sandi? */}
             <div className="flex justify-end pt-0.5 pb-2">
               <Link
                 href="/forgot-password"
@@ -124,7 +139,6 @@ export default function LoginPage() {
               </Link>
             </div>
 
-            {/* Tombol Masuk */}
             <button
               type="submit"
               disabled={isSubmitting}
@@ -135,10 +149,8 @@ export default function LoginPage() {
           </form>
         </div>
 
-        {/* Pemisah "atau" */}
         <p className="text-[12.5px] text-white my-5">atau</p>
 
-        {/* Tombol Masuk dengan Akun Signal */}
         <button
           type="button"
           onClick={() => router.push('/')}
@@ -152,7 +164,6 @@ export default function LoginPage() {
           <span>Masuk dengan Akun Signal</span>
         </button>
 
-        {/* Teks Daftar Disini di Paling Bawah */}
         <p className="text-center text-[12.5px] text-white mt-7 flex items-center justify-center gap-1.5">
           <span>Belum punya akun ?</span>
           <Link
@@ -164,5 +175,25 @@ export default function LoginPage() {
         </p>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense
+      fallback={
+        <div
+          className="min-h-screen w-full flex items-center justify-center"
+          style={{
+            background:
+              'linear-gradient(180deg, #830958 0%, #9E0E5B 55%, #B01260 100%)',
+          }}
+        >
+          <div className="w-8 h-8 rounded-full border-3 border-white/30 border-t-white animate-spin" />
+        </div>
+      }
+    >
+      <LoginPageContent />
+    </Suspense>
   );
 }

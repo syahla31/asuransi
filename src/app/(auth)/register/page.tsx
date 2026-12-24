@@ -51,7 +51,6 @@ export default function RegisterPage() {
   return (
     <div className="min-h-screen w-full bg-[#9B156A] flex flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-[390px] flex flex-col items-center">
-        {/* Card Form Ungu Muda Mengambang */}
         <div className="w-full bg-[#C97BA7] rounded-2xl px-5 pt-12 pb-7 relative shadow-lg mt-8">
           <div className="absolute -top-11 left-1/2 -translate-x-1/2 w-20 h-20 flex items-center justify-center">
             <img
@@ -72,7 +71,6 @@ export default function RegisterPage() {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
-            {/* Input 1: Nama Lengkap */}
             <div className="bg-white rounded-xl px-4 py-3.5 shadow-xs">
               <input
                 type="text"
@@ -84,7 +82,6 @@ export default function RegisterPage() {
               />
             </div>
 
-            {/* Input 2: Nomor Telepon */}
             <div className="bg-white rounded-xl px-4 py-3.5 shadow-xs">
               <input
                 type="tel"
@@ -96,7 +93,6 @@ export default function RegisterPage() {
               />
             </div>
 
-            {/* Input 3: Buat Kata Sandi */}
             <div>
               <div className="bg-white rounded-xl px-4 py-3.5 flex items-center justify-between shadow-xs">
                 <input
@@ -121,7 +117,6 @@ export default function RegisterPage() {
               </p>
             </div>
 
-            {/* Input 4: Konfirmasi Kata Sandi */}
             <div className="bg-white rounded-xl px-4 py-3.5 flex items-center justify-between shadow-xs">
               <input
                 type={showConfirm ? 'text' : 'password'}
@@ -141,7 +136,6 @@ export default function RegisterPage() {
               </button>
             </div>
 
-            {/* Checkbox Kebijakan Pengguna */}
             <label className="flex items-start gap-3 pt-1.5 pb-1 cursor-pointer select-none">
               <div className="relative flex items-center justify-center mt-0.5">
                 <input
@@ -172,7 +166,6 @@ export default function RegisterPage() {
               </span>
             </label>
 
-            {/* Tombol Daftar */}
             <button
               type="submit"
               disabled={isSubmitting}
@@ -183,7 +176,6 @@ export default function RegisterPage() {
           </form>
         </div>
 
-        {/* Teks Masuk Disini di LUAR card ungu muda */}
         <p className="text-center text-xs text-white mt-6">
           Sudah punya akun ?{' '}
           <Link href="/login" className="text-[#F5A623] font-semibold hover:underline">

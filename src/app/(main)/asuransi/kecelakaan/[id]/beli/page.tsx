@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect, Suspense } from 'react';
+import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
   ArrowLeft,
@@ -9,12 +10,63 @@ import {
   ChevronUp,
   Check,
   Copy,
+  UserCheck,
 } from 'lucide-react';
-import { ACCIDENT_PRODUCTS, formatRupiah } from '@/lib/mockAccidentProducts';
 import CustomDatePickerField from '@/components/CustomDatePickerField';
+import { fetchParticipantProfile, getParticipantToken } from '@/lib/api';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL;
+
+interface AccidentPlanItem {
+  planName: string;
+  premi: number;
+  protectionPeriod: string;
+  maxPurchase: string;
+}
+
+interface AccidentProductItem {
+  id: string;
+  name: string;
+  provider: string;
+  logo: string;
+  logoColor?: string;
+  periodLabel: string;
+  price: number;
+  terms?: string[];
+  plans?: AccidentPlanItem[];
+}
+
+interface RegionOption {
+  id: string;
+  province_name?: string;
+  city_name?: string;
+  district_name?: string;
+}
+
+interface CheckoutResponseData {
+  transaction_id: string;
+  transaction_code: string;
+  policy_id: string;
+  policy_number?: string;
+  product_name: string;
+  payment_method: string;
+  va_number?: string;
+  qris_payload?: string;
+  premi_amount: number;
+  platform_fee: number;
+  total_amount: number;
+  status: string;
+  policy_status?: string;
+  payment_bypassed?: boolean;
+  expired_at: string;
+}
+
+function formatRupiah(amount: number): string {
+  return 'Rp ' + Math.round(amount).toLocaleString('id-ID');
+}
 
 function formatNumberOnly(amount: number): string {
-  return amount.toLocaleString('id-ID');
+  return Math.round(amount).toLocaleString('id-ID');
 }
 
 const BANK_OPTIONS = [
@@ -25,11 +77,12 @@ const BANK_OPTIONS = [
 ];
 
 function BeliAsuransiKecelakaanContent() {
-  const params = useParams();
+  const params = useParams<{ id: string }>();
   const router = useRouter();
+  const productId = params?.id || '';
 
-  const product =
-    ACCIDENT_PRODUCTS.find((p) => p.id === params.id) || ACCIDENT_PRODUCTS[0];
+  const [product, setProduct] = useState<AccidentProductItem | null>(null);
+  const [loadingProduct, setLoadingProduct] = useState(true);
 
   const [step, setStep] = useState<
     | 'tertanggung'
@@ -40,7 +93,30 @@ function BeliAsuransiKecelakaanContent() {
     | 'pembayaran'
   >('tertanggung');
 
-  // Form Data Tertanggung
+  const [insuredMode, setInsuredMode] = useState<'self' | 'other'>('self');
+  const [insuredError, setInsuredError] = useState('');
+  const [profileSnapshot, setProfileSnapshot] = useState({
+    nama: '',
+    nik: '',
+    telepon: '',
+    email: '',
+    tanggalLahir: '',
+    jenisKelamin: '',
+    alamat: '',
+  });
+  const [otherDraft, setOtherDraft] = useState({
+    nama: '',
+    nik: '',
+    telepon: '',
+    email: '',
+    tanggalLahir: '',
+    jenisKelamin: '',
+    provinsi: '',
+    kota: '',
+    kecamatan: '',
+    alamat: '',
+  });
+
   const [formData, setFormData] = useState({
     nama: '',
     nik: '',
@@ -53,30 +129,207 @@ function BeliAsuransiKecelakaanContent() {
     kecamatan: '',
     alamat: '',
   });
+  const [profileLoaded, setProfileLoaded] = useState(false);
   const [dateError, setDateError] = useState('');
 
-  // Form Ahli Waris
+  const [provinceOptions, setProvinceOptions] = useState<RegionOption[]>([]);
+  const [cityOptions, setCityOptions] = useState<RegionOption[]>([]);
+  const [districtOptions, setDistrictOptions] = useState<RegionOption[]>([]);
+  const [selectedProvinceId, setSelectedProvinceId] = useState('');
+  const [selectedCityId, setSelectedCityId] = useState('');
+
   const [heirData, setHeirData] = useState({
     nama: '',
     hubungan: '',
   });
   const [heirError, setHeirError] = useState('');
 
-  // Konfirmasi & Pembayaran
   const [paymentMethod, setPaymentMethod] = useState('');
+  const [hasReadTerms, setHasReadTerms] = useState(false);
+  const [termsModalOpen, setTermsModalOpen] = useState(false);
   const [agreed, setAgreed] = useState(false);
   const [copiedVa, setCopiedVa] = useState(false);
 
-  // Accordion pada halaman Detail Polis
+  const [submittingCheckout, setSubmittingCheckout] = useState(false);
+  const [checkoutError, setCheckoutError] = useState('');
+  const [checkoutResult, setCheckoutResult] =
+    useState<CheckoutResponseData | null>(null);
+
   const [openPolisSections, setOpenPolisSections] = useState({
     info: true,
     tertanggung: true,
     ahliWaris: true,
   });
 
-  const platformFee = 0;
-  const totalPayment = product.price + platformFee;
-  const vaNumber = '4958321312783592';
+  useEffect(() => {
+    let active = true;
+    setLoadingProduct(true);
+
+    fetch(`${API_BASE}/api/v1/accident/products`, { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        const rows: AccidentProductItem[] = Array.isArray(payload?.data)
+          ? payload.data
+          : [];
+        const found = rows.find((p) => p.id === productId) || rows[0] || null;
+        setProduct(found);
+      })
+      .catch(() => {
+        if (!active) return;
+        setProduct(null);
+      })
+      .finally(() => {
+        if (active) setLoadingProduct(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [productId]);
+
+  useEffect(() => {
+    if (!getParticipantToken()) return;
+    let active = true;
+
+    fetchParticipantProfile()
+      .then((prof) => {
+        if (!active || !prof) return;
+        const normalizedGender =
+          prof.gender?.toLowerCase() === 'perempuan' ||
+          prof.gender?.toLowerCase() === 'female'
+            ? 'Perempuan'
+            : prof.gender?.toLowerCase() === 'laki-laki' ||
+              prof.gender?.toLowerCase() === 'male'
+            ? 'Laki-laki'
+            : '';
+
+        const birthIso = prof.birth_date ? prof.birth_date.slice(0, 10) : '';
+        const snap = {
+          nama: prof.full_name || '',
+          nik: prof.nik_number || '',
+          telepon: prof.phone_number || '',
+          email: prof.email || '',
+          tanggalLahir: birthIso,
+          jenisKelamin: normalizedGender,
+          alamat: prof.address_detail || '',
+        };
+        setProfileSnapshot(snap);
+
+        setFormData((prev) => ({
+          ...prev,
+          nama: snap.nama || prev.nama,
+          nik: snap.nik || prev.nik,
+          telepon: snap.telepon || prev.telepon,
+          email: snap.email || prev.email,
+          tanggalLahir: snap.tanggalLahir || prev.tanggalLahir,
+          jenisKelamin: snap.jenisKelamin || prev.jenisKelamin,
+          alamat: snap.alamat || prev.alamat,
+        }));
+        setProfileLoaded(true);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (step !== 'tertanggung' || !API_BASE) return;
+    let active = true;
+
+    fetch(`${API_BASE}/api/v1/regions/provinces`, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        const rows: RegionOption[] = Array.isArray(payload?.data)
+          ? payload.data
+          : [];
+        setProvinceOptions(rows);
+      })
+      .catch(() => {
+        if (active) setProvinceOptions([]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [step]);
+
+  useEffect(() => {
+    if (!selectedProvinceId || !API_BASE) {
+      setCityOptions([]);
+      return;
+    }
+    let active = true;
+
+    fetch(
+      `${API_BASE}/api/v1/regions/cities?province_id=${encodeURIComponent(
+        selectedProvinceId
+      )}`,
+      { cache: 'no-store' }
+    )
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        const rows: RegionOption[] = Array.isArray(payload?.data)
+          ? payload.data
+          : [];
+        setCityOptions(rows);
+      })
+      .catch(() => {
+        if (active) setCityOptions([]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedProvinceId]);
+
+  useEffect(() => {
+    if (!selectedCityId || !API_BASE) {
+      setDistrictOptions([]);
+      return;
+    }
+    let active = true;
+
+    fetch(
+      `${API_BASE}/api/v1/regions/districts?city_id=${encodeURIComponent(
+        selectedCityId
+      )}`,
+      { cache: 'no-store' }
+    )
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        const rows: RegionOption[] = Array.isArray(payload?.data)
+          ? payload.data
+          : [];
+        setDistrictOptions(rows);
+      })
+      .catch(() => {
+        if (active) setDistrictOptions([]);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedCityId]);
+
+  const firstPlan = product?.plans?.[0];
+  const productName = product?.name || 'Asuransi Kecelakaan Diri';
+  const productProvider = product?.provider || 'Mitra Asuransi';
+  const productLogo = product?.logo || '';
+  const productPeriod =
+    firstPlan?.protectionPeriod || product?.periodLabel || '1 Bulan';
+  const productPrice = Number(product?.price || firstPlan?.premi || 0);
+
+  const platformFee = checkoutResult?.platform_fee ?? 0;
+  const totalPayment =
+    checkoutResult?.total_amount ?? productPrice + platformFee;
+  const vaNumber = checkoutResult?.va_number || '';
+  const expiredAtText = checkoutResult?.expired_at || '-';
 
   const formatDisplayDate = (isoDate: string) => {
     if (!isoDate) return '-';
@@ -89,14 +342,108 @@ function BeliAsuransiKecelakaanContent() {
   };
 
   const handleCopyVa = () => {
+    if (!vaNumber) return;
     navigator.clipboard?.writeText(vaNumber);
     setCopiedVa(true);
     setTimeout(() => setCopiedVa(false), 2000);
   };
 
-  /* ==========================================================================
-   * STEP 1: FORM PENDAFTARAN (DATA TERTANGGUNG)
-   * ======================================================================== */
+  const handleSwitchInsuredMode = (nextMode: 'self' | 'other') => {
+    if (nextMode === insuredMode) return;
+    setInsuredError('');
+    setDateError('');
+
+    if (nextMode === 'other') {
+      setInsuredMode('other');
+      setSelectedProvinceId('');
+      setSelectedCityId('');
+      setFormData({ ...otherDraft });
+      return;
+    }
+
+    // Simpan draft mode "Untuk Orang Lain" lalu pulihkan data profil akun
+    setOtherDraft({ ...formData });
+    setInsuredMode('self');
+    setSelectedProvinceId('');
+    setSelectedCityId('');
+    setFormData((prev) => ({
+      ...prev,
+      nama: profileSnapshot.nama,
+      nik: profileSnapshot.nik,
+      telepon: profileSnapshot.telepon,
+      email: profileSnapshot.email,
+      tanggalLahir: profileSnapshot.tanggalLahir,
+      jenisKelamin: profileSnapshot.jenisKelamin,
+      alamat: profileSnapshot.alamat,
+    }));
+  };
+
+  const handleProceedPayment = async () => {
+    if (!agreed || !paymentMethod || submittingCheckout || !product || !API_BASE) {
+      return;
+    }
+    setSubmittingCheckout(true);
+    setCheckoutError('');
+
+    try {
+      const token = getParticipantToken();
+      const isForSelf = insuredMode === 'self';
+      const res = await fetch(`${API_BASE}/api/v1/accident/checkout`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          product_id: product.id,
+          plan_name: firstPlan?.planName || 'Plan 1',
+          payment_method: paymentMethod,
+          agreed_terms: agreed,
+          insured: {
+            is_for_self: isForSelf,
+            full_name: formData.nama.trim(),
+            nik_number: formData.nik.replace(/\D/g, ''),
+            phone_number: formData.telepon.trim(),
+            email: formData.email.trim(),
+            birth_date: formData.tanggalLahir,
+            gender: formData.jenisKelamin,
+            province: formData.provinsi,
+            city: formData.kota,
+            district: formData.kecamatan,
+            address_detail: formData.alamat,
+          },
+          beneficiary: {
+            full_name: heirData.nama,
+            relationship: heirData.hubungan,
+          },
+        }),
+        cache: 'no-store',
+      });
+
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload?.message || 'Gagal memproses checkout');
+      }
+
+      setCheckoutResult(payload?.data || null);
+      setStep('pembayaran');
+    } catch (err) {
+      setCheckoutError(
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat checkout'
+      );
+    } finally {
+      setSubmittingCheckout(false);
+    }
+  };
+
+  if (loadingProduct) {
+    return (
+      <div className="min-h-dvh bg-[#F7F7F7] flex items-center justify-center text-[13px] text-gray-500">
+        Memuat data produk...
+      </div>
+    );
+  }
+
   if (step === 'tertanggung') {
     return (
       <div className="min-h-dvh bg-[#F7F7F7] flex flex-col">
@@ -118,54 +465,155 @@ function BeliAsuransiKecelakaanContent() {
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (insuredMode === 'other') {
+              const nikDigits = formData.nik.replace(/\D/g, '');
+              if (!formData.nama.trim()) {
+                setInsuredError('Nama lengkap tertanggung wajib diisi.');
+                return;
+              }
+              if (nikDigits.length !== 16) {
+                setInsuredError('NIK e-KTP tertanggung harus 16 digit angka.');
+                return;
+              }
+              if (!formData.telepon.trim()) {
+                setInsuredError('Nomor telepon tertanggung wajib diisi.');
+                return;
+              }
+            }
             if (!formData.tanggalLahir) {
               setDateError('Silakan pilih tanggal lahir');
               return;
             }
+            setInsuredError('');
             setDateError('');
             setStep('ahli_waris');
           }}
           className="flex-1 max-w-3xl w-full mx-auto px-4 md:px-6 py-4 flex flex-col justify-between"
         >
           <div className="space-y-3">
-            <h2 className="text-[14px] font-semibold text-gray-900 mb-1">
-              Lengkapi data diri Anda
-            </h2>
+            {/* Pilihan Mode Tertanggung */}
+            <div className="bg-white rounded-2xl p-1.5 border border-gray-100 grid grid-cols-2 gap-1.5 shadow-2xs">
+              <button
+                type="button"
+                onClick={() => handleSwitchInsuredMode('self')}
+                className={`h-10 rounded-xl text-[12.5px] font-semibold transition cursor-pointer ${
+                  insuredMode === 'self'
+                    ? 'bg-[#FCEBF3] text-[#D81B60]'
+                    : 'text-gray-600 hover:bg-gray-50'
+                }`}
+              >
+                Untuk Diri Sendiri
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchInsuredMode('other')}
+                className={`h-10 rounded-xl text-[12.5px] font-semibold transition cursor-pointer ${
+                  insuredMode === 'other'
+                    ? 'bg-[#FCEBF3] text-[#D81B60]'
+                    : 'text-gray-600 hover:bg-gray-50'
+                }`}
+              >
+                Untuk Orang Lain
+              </button>
+            </div>
 
-            <FloatingInput
-              label="Nama Lengkap"
-              value={formData.nama}
-              onChange={(v) => setFormData({ ...formData, nama: v })}
-              required
-            />
-            <FloatingInput
-              label="NIK e-KTP"
-              inputMode="numeric"
-              value={formData.nik}
-              onChange={(v) =>
-                setFormData({ ...formData, nik: v.replace(/\D/g, '') })
-              }
-              required
-            />
-            <FloatingInput
-              label="Nomor Telepon"
-              type="tel"
-              inputMode="numeric"
-              value={formData.telepon}
-              onChange={(v) =>
-                setFormData({ ...formData, telepon: v.replace(/\D/g, '') })
-              }
-              required
-            />
-            <FloatingInput
-              label="Email"
-              type="email"
-              value={formData.email}
-              onChange={(v) => setFormData({ ...formData, email: v })}
-              required
-            />
+            {insuredError && (
+              <div className="rounded-xl bg-[#FDECEC] border border-[#F9C6C6] px-4 py-2.5 text-[12.5px] text-[#D92D20]">
+                {insuredError}
+              </div>
+            )}
 
-            {/* Custom Date Picker */}
+            {insuredMode === 'self' ? (
+              <>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <h2 className="text-[14px] font-semibold text-gray-900">
+                    Data diri dari profil Anda
+                  </h2>
+                  <Link
+                    href="/profil"
+                    className="text-[12px] font-semibold text-[#D81B60] hover:underline"
+                  >
+                    Ubah di Profil
+                  </Link>
+                </div>
+
+                <div className="bg-white rounded-2xl p-4 border border-gray-100 space-y-2.5 text-[12.5px]">
+                  <div className="flex items-center gap-2 text-[11.5px] text-[#2E7D32] font-medium pb-1 border-b border-gray-100">
+                    <UserCheck size={15} />
+                    <span>
+                      {profileLoaded
+                        ? 'Diambil otomatis dari profil akun Anda'
+                        : 'Data identitas mengikuti profil akun Anda'}
+                    </span>
+                  </div>
+                  <Row label="Nama Lengkap" value={formData.nama || '-'} />
+                  <Row label="NIK e-KTP" value={formData.nik || '-'} />
+                  <Row label="Nomor Telepon" value={formData.telepon || '-'} />
+                  <Row label="Email" value={formData.email || '-'} />
+                </div>
+
+                <h2 className="text-[14px] font-semibold text-gray-900 pt-2">
+                  Lengkapi data tambahan
+                </h2>
+              </>
+            ) : (
+              <>
+                <div className="pt-1">
+                  <h2 className="text-[14px] font-semibold text-gray-900">
+                    Data diri Tertanggung
+                  </h2>
+                  <p className="text-[11.5px] text-gray-500 mt-0.5">
+                    Data ini hanya dipakai untuk polis ini dan tidak mengubah
+                    profil akun Anda.
+                  </p>
+                </div>
+
+                <FloatingInput
+                  label="Nama Lengkap Sesuai e-KTP"
+                  value={formData.nama}
+                  onChange={(v) => {
+                    setFormData({ ...formData, nama: v });
+                    setInsuredError('');
+                  }}
+                  required
+                />
+
+                <FloatingInput
+                  label="NIK e-KTP (16 digit)"
+                  inputMode="numeric"
+                  maxLength={16}
+                  value={formData.nik}
+                  onChange={(v) => {
+                    setFormData({
+                      ...formData,
+                      nik: v.replace(/\D/g, '').slice(0, 16),
+                    });
+                    setInsuredError('');
+                  }}
+                  required
+                />
+
+                <FloatingInput
+                  label="Nomor Telepon"
+                  type="tel"
+                  inputMode="tel"
+                  value={formData.telepon}
+                  onChange={(v) => {
+                    setFormData({ ...formData, telepon: v });
+                    setInsuredError('');
+                  }}
+                  required
+                />
+
+                <FloatingInput
+                  label="Email"
+                  type="email"
+                  value={formData.email}
+                  onChange={(v) => setFormData({ ...formData, email: v })}
+                />
+              </>
+            )}
+
             <CustomDatePickerField
               label="Tanggal Lahir"
               value={formData.tanggalLahir}
@@ -194,27 +642,49 @@ function BeliAsuransiKecelakaanContent() {
 
             <FloatingSelectField
               label="Provinsi"
+              searchable
               value={formData.provinsi}
-              options={['DKI Jakarta', 'Jawa Barat', 'Jawa Tengah', 'Banten']}
-              onChange={(v) => setFormData({ ...formData, provinsi: v })}
+              options={provinceOptions
+                .map((p) => p.province_name || '')
+                .filter(Boolean)}
+              onChange={(v) => {
+                const found = provinceOptions.find(
+                  (p) => p.province_name === v
+                );
+                setSelectedProvinceId(found?.id || '');
+                setSelectedCityId('');
+                setFormData({
+                  ...formData,
+                  provinsi: v,
+                  kota: '',
+                  kecamatan: '',
+                });
+              }}
               required
             />
             <FloatingSelectField
               label="Kota/Kab"
+              searchable
               value={formData.kota}
-              options={[
-                'Jakarta Pusat',
-                'Jakarta Selatan',
-                'Bandung',
-                'Semarang',
-              ]}
-              onChange={(v) => setFormData({ ...formData, kota: v })}
+              options={cityOptions.map((c) => c.city_name || '').filter(Boolean)}
+              onChange={(v) => {
+                const found = cityOptions.find((c) => c.city_name === v);
+                setSelectedCityId(found?.id || '');
+                setFormData({
+                  ...formData,
+                  kota: v,
+                  kecamatan: '',
+                });
+              }}
               required
             />
             <FloatingSelectField
               label="Kecamatan"
+              searchable
               value={formData.kecamatan}
-              options={['Senen', 'Sawah Besar', 'Menteng', 'Gambir']}
+              options={districtOptions
+                .map((d) => d.district_name || '')
+                .filter(Boolean)}
               onChange={(v) => setFormData({ ...formData, kecamatan: v })}
               required
             />
@@ -251,9 +721,6 @@ function BeliAsuransiKecelakaanContent() {
     );
   }
 
-  /* ==========================================================================
-   * STEP 2: FORM AHLI WARIS
-   * ======================================================================== */
   if (step === 'ahli_waris') {
     return (
       <div className="min-h-dvh bg-[#F7F7F7] flex flex-col">
@@ -322,9 +789,6 @@ function BeliAsuransiKecelakaanContent() {
     );
   }
 
-  /* ==========================================================================
-   * STEP 3B: HALAMAN FULL-SCREEN DETAIL POLIS
-   * ======================================================================== */
   if (step === 'detail_polis') {
     const fullAddress = [
       formData.alamat,
@@ -360,10 +824,10 @@ function BeliAsuransiKecelakaanContent() {
               setOpenPolisSections((p) => ({ ...p, info: !p.info }))
             }
           >
-            <Row label="Nama Produk" value={product.name} />
+            <Row label="Nama Produk" value={productName} />
             <Row label="Tipe Asuransi" value="Kecelakaan" />
-            <Row label="Periode Perlindungan" value={product.period} />
-            <Row label="Premi" value={formatRupiah(product.price)} />
+            <Row label="Periode Perlindungan" value={productPeriod} />
+            <Row label="Premi" value={formatRupiah(productPrice)} />
           </AccordionCard>
 
           <AccordionCard
@@ -376,6 +840,10 @@ function BeliAsuransiKecelakaanContent() {
               }))
             }
           >
+            <Row
+              label="Pendaftaran Untuk"
+              value={insuredMode === 'self' ? 'Diri Sendiri' : 'Tertanggung Lain'}
+            />
             <Row label="Nama Tertanggung" value={formData.nama || '-'} />
             <Row label="NIK e-KTP" value={formData.nik || '-'} />
             <Row label="Nomor Telepon" value={formData.telepon || '-'} />
@@ -409,9 +877,6 @@ function BeliAsuransiKecelakaanContent() {
     );
   }
 
-  /* ==========================================================================
-   * STEP 3C: HALAMAN FULL-SCREEN PILIH METODE PEMBAYARAN
-   * ======================================================================== */
   if (step === 'pilih_metode') {
     return (
       <div className="min-h-dvh bg-[#F7F7F7] flex flex-col">
@@ -490,12 +955,91 @@ function BeliAsuransiKecelakaanContent() {
     );
   }
 
-  /* ==========================================================================
-   * STEP 4: HALAMAN PEMBAYARAN QRIS / TRANSFER BANK
-   * ======================================================================== */
   if (step === 'pembayaran') {
+    const isBypassPaid =
+      Boolean(checkoutResult?.payment_bypassed) ||
+      String(checkoutResult?.status || '').toUpperCase() === 'PAID';
     const isQris = paymentMethod === 'QRIS';
     const selectedBank = BANK_OPTIONS.find((b) => b.name === paymentMethod);
+
+    if (isBypassPaid) {
+      return (
+        <div className="min-h-dvh bg-[#F7F7F7] flex flex-col">
+          <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
+            <div className="max-w-md mx-auto px-4 h-14 flex items-center gap-3">
+              <h1 className="text-[16px] font-bold text-gray-900">
+                Pembayaran Berhasil
+              </h1>
+            </div>
+          </header>
+
+          <div className="flex-1 max-w-md w-full mx-auto px-4 py-6 flex flex-col justify-between">
+            <div className="bg-white rounded-2xl overflow-hidden shadow-xs border border-gray-100 p-6 space-y-5">
+              <div className="flex flex-col items-center text-center">
+                <div className="w-16 h-16 rounded-full bg-[#E8F8EE] text-[#16A34A] flex items-center justify-center mb-3">
+                  <Check size={32} strokeWidth={2.5} />
+                </div>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-700 text-[10.5px] font-semibold mb-2">
+                  Mode Simulasi Pembayaran (Dev Bypass)
+                </span>
+                <h2 className="text-[17px] font-bold text-gray-900">
+                  Polis Berhasil Diterbitkan
+                </h2>
+                <p className="text-[12.5px] text-gray-500 mt-1">
+                  Transaksi tercatat lunas secara simulasi dan polis Anda sudah
+                  aktif.
+                </p>
+              </div>
+
+              <div className="pt-4 border-t border-gray-100 space-y-2.5 text-[12.5px]">
+                <Row
+                  label="Nomor Polis"
+                  value={checkoutResult?.policy_number || '-'}
+                />
+                <Row
+                  label="Kode Transaksi"
+                  value={checkoutResult?.transaction_code || '-'}
+                />
+                <Row label="Produk" value={productName} />
+                <Row
+                  label="Metode Pembayaran"
+                  value={checkoutResult?.payment_method || paymentMethod}
+                />
+                <Row
+                  label="Status Polis"
+                  value={
+                    checkoutResult?.policy_status === 'ACTIVE'
+                      ? 'Aktif'
+                      : checkoutResult?.policy_status || 'Aktif'
+                  }
+                />
+                <Row
+                  label="Total Pembayaran"
+                  value={formatRupiah(totalPayment)}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2.5 pt-6 pb-2">
+              <button
+                type="button"
+                onClick={() => router.push('/profil/polis')}
+                className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
+              >
+                Lihat Polis Saya
+              </button>
+              <button
+                type="button"
+                onClick={() => router.push('/transaksi')}
+                className="w-full h-[44px] rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-gray-800 font-semibold text-[13.5px] transition cursor-pointer"
+              >
+                Lihat Transaksi Saya
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
 
     return (
       <div className="min-h-dvh bg-[#F7F7F7] flex flex-col">
@@ -526,57 +1070,20 @@ function BeliAsuransiKecelakaanContent() {
               <p className="text-[11.5px] text-white/95">
                 Selesaikan Pembayaran Sebelum
               </p>
-              <p className="text-[14px] font-bold mt-1">
-                10 November 2025 – 17:00 WIB
-              </p>
+              <p className="text-[14px] font-bold mt-1">{expiredAtText}</p>
             </div>
 
             {isQris ? (
               <div className="p-5 flex flex-col items-center text-center">
-                <div className="w-full flex items-center justify-between mb-5">
-                  <div className="flex items-center gap-2 text-left">
-                    <span className="font-black text-[18px] tracking-tighter text-gray-900 leading-none border-2 border-gray-900 px-1.5 py-0.5">
-                      QRIS
-                    </span>
-                    <span className="text-[8.5px] font-semibold text-gray-700 leading-tight max-w-[115px]">
-                      QR Code Standar
-                      <br />
-                      Pembayaran Nasional
-                    </span>
-                  </div>
-
-                  <div className="flex flex-col items-center">
-                    <div className="w-7 h-7 rounded-full bg-[#E53935] text-white flex items-center justify-center font-black text-[11px] italic">
-                      G
-                    </div>
-                    <span className="text-[11px] font-extrabold text-[#1A3673] tracking-tight leading-none mt-0.5">
-                      GPN
-                    </span>
-                  </div>
-                </div>
-
-                <h2 className="text-[15.5px] font-bold text-gray-900 mb-5">
+                <p className="text-[11px] text-gray-400 mb-2">
+                  Kode Transaksi: {checkoutResult?.transaction_code || '-'}
+                </p>
+                <h2 className="text-[15.5px] font-bold text-gray-900 mb-4">
                   SignalProtect.id
                 </h2>
-
-                <div className="w-56 h-56 p-2 flex items-center justify-center mb-6">
-                  <svg
-                    viewBox="0 0 21 21"
-                    className="w-full h-full fill-gray-900"
-                    shapeRendering="crispEdges"
-                  >
-                    <path d="M0,0 h7 v7 h-7 z M1,1 v5 h5 v-5 z M2,2 h3 v3 h-3 z" />
-                    <path d="M14,0 h7 v7 h-7 z M15,1 v5 h5 v-5 z M16,2 h3 v3 h-3 z" />
-                    <path d="M0,14 h7 v7 h-7 z M1,15 v5 h5 v-5 z M2,16 h3 v3 h-3 z" />
-                    <path d="M8,0 h2 v1 h-2 z M11,0 h1 v3 h-1 z M8,2 h1 v2 h-1 z M10,3 h2 v2 h-2 z M8,6 h1 v1 h-1 z M10,6 h1 v1 h-1 z M12,6 h1 v1 h-1 z" />
-                    <path d="M0,8 h2 v1 h-2 z M3,8 h3 v2 h-3 z M7,8 h2 v3 h-2 z M10,8 h2 v1 h-2 z M13,8 h2 v2 h-2 z M16,8 h2 v1 h-2 z M19,8 h2 v2 h-2 z" />
-                    <path d="M1,10 h1 v2 h-1 z M4,11 h2 v1 h-2 z M9,11 h3 v2 h-3 z M14,11 h2 v1 h-2 z M18,11 h2 v2 h-2 z" />
-                    <path d="M0,12 h3 v1 h-3 z M6,12 h2 v1 h-2 z M12,13 h2 v2 h-2 z M16,13 h1 v2 h-1 z" />
-                    <path d="M8,14 h2 v2 h-2 z M11,14 h1 v3 h-1 z M14,14 h4 v4 h-4 z M15,15 v2 h2 v-2 z M19,14 h2 v3 h-2 z" />
-                    <path d="M8,17 h2 v1 h-2 z M12,18 h2 v3 h-2 z M8,19 h3 v2 h-3 z M15,19 h2 v2 h-2 z M18,18 h3 v3 h-3 z" />
-                  </svg>
+                <div className="w-56 h-56 p-3 rounded-xl border border-gray-200 flex items-center justify-center mb-5 bg-gray-50 text-[11px] text-gray-600 break-all">
+                  {checkoutResult?.qris_payload || 'QRIS siap dibayar'}
                 </div>
-
                 <p className="text-[12px] text-gray-500">Total Pembayaran</p>
                 <p className="text-[19px] font-bold text-gray-900 mt-1">
                   {formatRupiah(totalPayment)}
@@ -585,11 +1092,14 @@ function BeliAsuransiKecelakaanContent() {
             ) : (
               <div className="px-5 py-6">
                 <div className="flex flex-col items-center text-center pb-5 border-b border-gray-100">
+                  <p className="text-[11px] text-gray-400 mb-1">
+                    Kode Transaksi: {checkoutResult?.transaction_code || '-'}
+                  </p>
                   <p className="text-[12.5px] font-medium text-gray-800 mb-2">
                     Nomor Virtual Account
                   </p>
                   <p className="text-[18px] font-bold text-gray-900 tracking-wide mb-3">
-                    {vaNumber}
+                    {vaNumber || '-'}
                   </p>
                   <button
                     type="button"
@@ -608,7 +1118,6 @@ function BeliAsuransiKecelakaanContent() {
                       {paymentMethod}
                     </p>
                   </div>
-
                   {selectedBank && (
                     <span
                       className={`${selectedBank.color} text-[18px] font-black italic tracking-tight`}
@@ -629,42 +1138,20 @@ function BeliAsuransiKecelakaanContent() {
           </div>
 
           <div className="space-y-3 pt-6 pb-2">
-            {isQris ? (
-              <>
-                <button
-                  type="button"
-                  onClick={() => alert('QRIS berhasil diunduh!')}
-                  className="w-full h-[46px] rounded-xl bg-white hover:bg-[#FFF9F0] border border-[#F5A623] text-[#F5A623] font-semibold text-[14px] transition cursor-pointer"
-                >
-                  Unduh QRIS
-                </button>
-                <button
-                  type="button"
-                  onClick={() => router.push('/transaksi')}
-                  className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
-                >
-                  Lihat Transaksi Saya
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => router.push('/transaksi')}
-                className="w-full h-[46px] rounded-xl bg-white hover:bg-[#FFF9F0] border border-[#F5A623] text-[#F5A623] font-semibold text-[14px] transition cursor-pointer"
-              >
-                Lihat Transaksi Saya
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => router.push('/transaksi')}
+              className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
+            >
+              Lihat Transaksi Saya
+            </button>
           </div>
         </div>
       </div>
     );
   }
 
-  /* ==========================================================================
-   * STEP 3A: KONFIRMASI PEMBELIAN ASURANSI
-   * ======================================================================== */
-  const canProceed = agreed && paymentMethod !== '';
+  const canProceed = agreed && paymentMethod !== '' && !submittingCheckout;
 
   return (
     <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between">
@@ -685,6 +1172,12 @@ function BeliAsuransiKecelakaanContent() {
         </header>
 
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4 space-y-3.5">
+          {checkoutError && (
+            <div className="rounded-xl bg-[#FDECEC] border border-[#F9C6C6] px-4 py-3 text-[12.5px] text-[#D92D20]">
+              {checkoutError}
+            </div>
+          )}
+
           <div
             className="rounded-2xl p-4 text-white flex items-center justify-between gap-3 shadow-xs"
             style={{
@@ -694,16 +1187,27 @@ function BeliAsuransiKecelakaanContent() {
           >
             <div className="flex items-center gap-3">
               <div className="bg-white rounded-xl p-2 w-14 h-11 flex items-center justify-center shrink-0">
-                <img
-                  src={product.logo}
-                  alt={product.name}
-                  className="max-h-8 object-contain"
-                />
+                {productLogo ? (
+                  <img
+                    src={productLogo}
+                    alt={productName}
+                    className="max-h-8 object-contain"
+                  />
+                ) : (
+                  <span
+                    className="inline-flex h-8 w-10 items-center justify-center rounded-md text-[10px] font-extrabold text-white"
+                    style={{ backgroundColor: product?.logoColor || '#0284C7' }}
+                  >
+                    {productProvider.slice(0, 2).toUpperCase() || 'AS'}
+                  </span>
+                )}
               </div>
               <div>
-                <h2 className="text-[15px] font-bold">{product.name}</h2>
+                <h2 className="text-[15px] font-bold">{productName}</h2>
                 <p className="text-[13px] font-medium text-white/95 mt-0.5">
-                  {formatRupiah(product.price)}
+                  {productPrice > 0
+                    ? formatRupiah(productPrice)
+                    : 'Sesuai Polis'}
                 </p>
               </div>
             </div>
@@ -722,9 +1226,9 @@ function BeliAsuransiKecelakaanContent() {
               Rincian Pembelian
             </h3>
             <div className="space-y-2.5 text-[12.5px]">
-              <Row label="Nama Produk" value={product.name} />
+              <Row label="Nama Produk" value={productName} />
               <Row label="Kategori Asuransi" value="Kecelakaan" />
-              <Row label="Periode Perlindungan" value={product.period} />
+              <Row label="Periode Perlindungan" value={productPeriod} />
             </div>
           </div>
 
@@ -737,7 +1241,7 @@ function BeliAsuransiKecelakaanContent() {
                 <span className="text-gray-500">Total Premi</span>
                 <span className="text-gray-400">Rp</span>
                 <span className="font-semibold text-gray-900 text-right">
-                  {formatNumberOnly(product.price)}
+                  {formatNumberOnly(productPrice)}
                 </span>
               </div>
 
@@ -765,24 +1269,79 @@ function BeliAsuransiKecelakaanContent() {
             <h3 className="text-[13.5px] font-bold text-gray-900 mb-2.5">
               Syarat dan Ketentuan
             </h3>
-            <label className="flex items-start gap-3 text-[12px] text-gray-800 leading-relaxed cursor-pointer">
+            <label
+              onClick={() => {
+                if (!hasReadTerms) setTermsModalOpen(true);
+              }}
+              className="flex items-start gap-3 text-[12px] text-gray-800 leading-relaxed cursor-pointer"
+            >
               <input
                 type="checkbox"
                 checked={agreed}
+                disabled={!hasReadTerms}
                 onChange={(e) => setAgreed(e.target.checked)}
-                className="w-4 h-4 mt-0.5 rounded border-gray-300 accent-[#F5A623] shrink-0 cursor-pointer"
+                className="w-4 h-4 mt-0.5 rounded border-gray-300 accent-[#F5A623] shrink-0 disabled:opacity-50 cursor-pointer"
               />
               <span>
                 Saya telah membaca, memahami, dan menyetujui semua{' '}
-                <span className="text-[#F5A623] font-semibold">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setTermsModalOpen(true);
+                  }}
+                  className="text-[#F5A623] font-semibold underline cursor-pointer"
+                >
                   Syarat dan Ketentuan Produk
-                </span>{' '}
+                </button>{' '}
                 yang berlaku.
               </span>
             </label>
+            {!hasReadTerms && (
+              <p className="text-[11px] text-gray-400 mt-1.5">
+                Klik &ldquo;Syarat dan Ketentuan Produk&rdquo; untuk membaca
+                sebelum mencentang.
+              </p>
+            )}
           </div>
         </div>
       </div>
+
+      {termsModalOpen && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <h4 className="text-[15px] font-bold text-gray-900">
+                Syarat dan Ketentuan Produk
+              </h4>
+              <button
+                type="button"
+                onClick={() => setTermsModalOpen(false)}
+                className="text-sm text-gray-500 hover:text-gray-900 cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+            <div className="max-h-72 overflow-y-auto text-[12.5px] text-gray-700 space-y-2 whitespace-pre-line leading-relaxed">
+              {product?.terms && product.terms.length > 0
+                ? product.terms.join('\n')
+                : 'Polis aktif setelah pembayaran premi terverifikasi sesuai ketentuan produk.'}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setHasReadTerms(true);
+                setAgreed(true);
+                setTermsModalOpen(false);
+              }}
+              className="w-full h-[44px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] cursor-pointer"
+            >
+              Saya Sudah Membaca &amp; Menyetujui
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="bg-white rounded-t-3xl shadow-[0_-6px_24px_rgba(0,0,0,0.06)] px-4 md:px-6 pt-4 pb-6 mt-8">
         <div className="max-w-3xl mx-auto space-y-4">
@@ -821,14 +1380,14 @@ function BeliAsuransiKecelakaanContent() {
             <button
               type="button"
               disabled={!canProceed}
-              onClick={() => setStep('pembayaran')}
+              onClick={handleProceedPayment}
               className={`px-8 h-[46px] rounded-xl text-[14px] font-semibold text-white transition cursor-pointer ${
                 canProceed
                   ? 'bg-[#F5A623] hover:bg-[#e59819]'
                   : 'bg-gray-300 cursor-not-allowed'
               }`}
             >
-              Lanjut Bayar
+              {submittingCheckout ? 'Memproses...' : 'Lanjut Bayar'}
             </button>
           </div>
         </div>
@@ -877,6 +1436,7 @@ function FloatingInput({
   onChange,
   type = 'text',
   inputMode,
+  maxLength,
   required = false,
 }: {
   label: string;
@@ -884,6 +1444,7 @@ function FloatingInput({
   onChange: (val: string) => void;
   type?: string;
   inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
+  maxLength?: number;
   required?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
@@ -906,6 +1467,7 @@ function FloatingInput({
       <input
         type={type}
         inputMode={inputMode}
+        maxLength={maxLength}
         value={value}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
@@ -926,6 +1488,7 @@ function FloatingSelectField({
   onChange,
   required = false,
   error,
+  searchable = false,
 }: {
   label: string;
   value: string;
@@ -933,8 +1496,10 @@ function FloatingSelectField({
   onChange: (val: string) => void;
   required?: boolean;
   error?: string;
+  searchable?: boolean;
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -944,17 +1509,36 @@ function FloatingSelectField({
         !containerRef.current.contains(e.target as Node)
       ) {
         setIsOpen(false);
+        setQuery('');
       }
     };
     document.addEventListener('mousedown', handleOutside);
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredOptions =
+    searchable && normalizedQuery
+      ? options.filter((opt) => opt.toLowerCase().includes(normalizedQuery))
+      : options;
+
+  const handleOpen = () => {
+    setIsOpen(true);
+    if (searchable) setQuery('');
+  };
+
   return (
     <div className="relative" ref={containerRef}>
-      <button
-        type="button"
-        onClick={() => setIsOpen((prev) => !prev)}
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={handleOpen}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleOpen();
+          }
+        }}
         className={`w-full text-left bg-white rounded-xl px-4 h-[54px] border transition-all flex items-center justify-between cursor-pointer ${
           isOpen
             ? 'border-[#D81B60] ring-2 ring-[#D81B60]/15'
@@ -963,8 +1547,26 @@ function FloatingSelectField({
             : 'border-gray-200 hover:border-gray-300'
         }`}
       >
-        <div className="min-w-0 pr-2">
-          {value ? (
+        <div className="min-w-0 pr-2 flex-1">
+          {searchable && isOpen ? (
+            <>
+              <span className="block text-[10.5px] text-gray-400 leading-none mb-1">
+                {label}
+                {required && <span className="text-[#D32F2F]">*</span>}
+              </span>
+              <input
+                type="text"
+                autoFocus
+                value={query}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={
+                  value || `Ketik untuk mencari ${label.toLowerCase()}...`
+                }
+                className="w-full text-[13.5px] font-medium text-gray-900 placeholder:text-gray-400 bg-transparent focus:outline-none"
+              />
+            </>
+          ) : value ? (
             <>
               <span className="block text-[10.5px] text-gray-400 leading-none mb-1">
                 {label}
@@ -987,7 +1589,7 @@ function FloatingSelectField({
             isOpen ? 'rotate-180 text-[#D81B60]' : 'text-gray-700'
           }`}
         />
-      </button>
+      </div>
 
       {error && (
         <p className="text-[11px] text-red-500 mt-1 px-1">{error}</p>
@@ -995,33 +1597,40 @@ function FloatingSelectField({
 
       {isOpen && (
         <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl shadow-[0_10px_25px_rgba(0,0,0,0.09)] border border-gray-100 py-1.5 z-40 max-h-56 overflow-y-auto">
-          {options.map((opt) => {
-            const isSelected = value === opt;
-            return (
-              <button
-                key={opt}
-                type="button"
-                onClick={() => {
-                  onChange(opt);
-                  setIsOpen(false);
-                }}
-                className={`w-full px-4 py-2.5 text-left text-[13px] flex items-center justify-between transition-colors cursor-pointer ${
-                  isSelected
-                    ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
-                    : 'text-gray-700 hover:bg-gray-50 font-medium'
-                }`}
-              >
-                <span>{opt}</span>
-                {isSelected && (
-                  <Check
-                    size={15}
-                    className="text-[#D81B60] shrink-0"
-                    strokeWidth={2.5}
-                  />
-                )}
-              </button>
-            );
-          })}
+          {filteredOptions.length === 0 ? (
+            <div className="px-4 py-3 text-[12.5px] text-gray-400">
+              Tidak ada {label.toLowerCase()} yang cocok di database
+            </div>
+          ) : (
+            filteredOptions.map((opt) => {
+              const isSelected = value === opt;
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => {
+                    onChange(opt);
+                    setQuery('');
+                    setIsOpen(false);
+                  }}
+                  className={`w-full px-4 py-2.5 text-left text-[13px] flex items-center justify-between transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
+                      : 'text-gray-700 hover:bg-gray-50 font-medium'
+                  }`}
+                >
+                  <span>{opt}</span>
+                  {isSelected && (
+                    <Check
+                      size={15}
+                      className="text-[#D81B60] shrink-0"
+                      strokeWidth={2.5}
+                    />
+                  )}
+                </button>
+              );
+            })
+          )}
         </div>
       )}
     </div>

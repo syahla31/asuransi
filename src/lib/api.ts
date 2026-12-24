@@ -1,6 +1,80 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
+).replace(/\/+$/, '');
 const TOKEN_KEY = 'sp_participant_token';
 const USER_KEY = 'sp_participant_user';
+const LAST_ACTIVITY_KEY = 'sp_participant_last_activity';
+export const PARTICIPANT_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+const ACTIVITY_WRITE_THROTTLE_MS = 30 * 1000;
+let lastActivityWriteAt = 0;
+export const AUTH_EXPIRED_EVENT = 'sp:participant-auth-expired';
+
+export class UnauthorizedError extends Error {
+  status = 401;
+  constructor(message = 'Sesi Anda telah berakhir. Silakan masuk kembali.') {
+    super(message);
+    this.name = 'UnauthorizedError';
+  }
+}
+
+export function sanitizeRedirectPath(raw: string | null | undefined): string {
+  const cleaned = (raw || '').trim();
+  if (!cleaned) return '/';
+  if (!cleaned.startsWith('/') || cleaned.startsWith('//')) return '/';
+  if (cleaned.startsWith('/login') || cleaned.startsWith('/register')) {
+    return '/';
+  }
+  return cleaned;
+}
+
+export function buildLoginRedirectUrl(
+  targetPath?: string,
+  reason?: 'idle' | 'session_expired'
+): string {
+  const params = new URLSearchParams();
+  const safePath = sanitizeRedirectPath(targetPath);
+  if (safePath && safePath !== '/') {
+    params.set('redirect', safePath);
+  }
+  if (reason) {
+    params.set('reason', reason);
+  }
+  const qs = params.toString();
+  return qs ? `/login?${qs}` : '/login';
+}
+
+export function notifyParticipantUnauthorized(
+  reason: 'idle' | 'session_expired' = 'session_expired',
+  requestToken?: string | null
+) {
+  if (typeof window === 'undefined') return;
+  const currentToken = localStorage.getItem(TOKEN_KEY);
+
+  // Abaikan 401 dari request lama yang tidak memakai token aktif saat ini
+  // (mencegah race condition saat login ulang atau pindah menu).
+  if (requestToken !== undefined) {
+    if (!requestToken || !currentToken || requestToken !== currentToken) {
+      return;
+    }
+  } else if (!currentToken) {
+    return;
+  }
+
+  clearParticipantSession();
+  window.dispatchEvent(
+    new CustomEvent(AUTH_EXPIRED_EVENT, { detail: { reason } })
+  );
+}
+
+function isAuthEndpoint(path: string): boolean {
+  return (
+    path.startsWith('/api/v1/auth/login') ||
+    path.startsWith('/api/v1/auth/register') ||
+    path.startsWith('/api/v1/auth/verify-otp') ||
+    path.startsWith('/api/v1/auth/resend-otp') ||
+    path.startsWith('/api/v1/auth/forgot-password')
+  );
+}
 
 export interface ParticipantUser {
   id: string;
@@ -14,44 +88,162 @@ export interface ParticipantAuthResponse {
   user: ParticipantUser;
 }
 
+export function touchParticipantActivity(force = false) {
+  if (typeof window === 'undefined') return;
+  if (!localStorage.getItem(TOKEN_KEY)) return;
+  const now = Date.now();
+  if (!force && now - lastActivityWriteAt < ACTIVITY_WRITE_THROTTLE_MS) {
+    return;
+  }
+  lastActivityWriteAt = now;
+  localStorage.setItem(LAST_ACTIVITY_KEY, String(now));
+}
+
+export function isParticipantSessionExpired(
+  timeoutMs: number = PARTICIPANT_IDLE_TIMEOUT_MS
+): boolean {
+  if (typeof window === 'undefined') return false;
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (!token) return false;
+
+  const rawLast = localStorage.getItem(LAST_ACTIVITY_KEY);
+  if (!rawLast) {
+    touchParticipantActivity(true);
+    return false;
+  }
+
+  const lastActivity = Number(rawLast);
+  if (!Number.isFinite(lastActivity)) {
+    touchParticipantActivity(true);
+    return false;
+  }
+
+  return Date.now() - lastActivity > timeoutMs;
+}
+
 export function saveParticipantSession(data: ParticipantAuthResponse) {
   if (typeof window === 'undefined') return;
   localStorage.setItem(TOKEN_KEY, data.token);
   localStorage.setItem(USER_KEY, JSON.stringify(data.user));
+  lastActivityWriteAt = Date.now();
+  localStorage.setItem(LAST_ACTIVITY_KEY, String(lastActivityWriteAt));
 }
 
 export function getParticipantToken(): string | null {
   if (typeof window === 'undefined') return null;
+  if (isParticipantSessionExpired()) {
+    clearParticipantSession();
+    return null;
+  }
   return localStorage.getItem(TOKEN_KEY);
 }
 
 export function clearParticipantSession() {
   if (typeof window === 'undefined') return;
+  lastActivityWriteAt = 0;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  localStorage.removeItem(LAST_ACTIVITY_KEY);
 }
 
-async function participantFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function verifyTokenStillValid(token: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/profile`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    });
+    return res.status !== 401;
+  } catch {
+    // Error jaringan sementara — jangan logout paksa
+    return true;
+  }
+}
+
+async function participantFetch<T>(
+  path: string,
+  init: RequestInit & { skipAuthRedirect?: boolean } = {}
+): Promise<T> {
+  const { skipAuthRedirect, ...fetchInit } = init;
   const token = getParticipantToken();
+  const isFormData =
+    typeof FormData !== 'undefined' && fetchInit.body instanceof FormData;
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    ...((init.headers as Record<string, string>) || {}),
+    ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
+    ...((fetchInit.headers as Record<string, string>) || {}),
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
   const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
+    ...fetchInit,
     headers,
     cache: 'no-store',
   });
 
   const payload = await res.json().catch(() => ({}));
+  if (res.status === 401 && !isAuthEndpoint(path)) {
+    const msg = payload.message || 'Sesi Anda telah berakhir. Silakan masuk kembali.';
+    if (!skipAuthRedirect && token) {
+      if (path === '/api/v1/profile') {
+        notifyParticipantUnauthorized('session_expired', token);
+      } else {
+        const stillValid = await verifyTokenStillValid(token);
+        if (!stillValid) {
+          notifyParticipantUnauthorized('session_expired', token);
+        }
+      }
+    }
+    throw new UnauthorizedError(msg);
+  }
   if (!res.ok) {
     throw new Error(payload.message || 'Terjadi kesalahan pada server');
   }
   return payload as T;
+}
+
+export interface StorageUploadResult {
+  object_key: string;
+  preview_url: string;
+  file_name: string;
+  size: number;
+}
+
+export async function uploadParticipantClaimDocument(params: {
+  file: File | Blob;
+  fileName: string;
+  label?: string;
+  folder?: string;
+}): Promise<StorageUploadResult> {
+  const formData = new FormData();
+  formData.append('file', params.file, params.fileName);
+  formData.append('folder', params.folder || 'claims/documents');
+  if (params.label) {
+    formData.append('label', params.label);
+  }
+
+  const res = await participantFetch<{ data: StorageUploadResult }>(
+    '/api/v1/storage/upload',
+    {
+      method: 'POST',
+      body: formData,
+    }
+  );
+  return res.data;
+}
+
+export function dataUrlToFile(dataUrl: string, fileName: string): File {
+  const arr = dataUrl.split(',');
+  const mimeMatch = arr[0]?.match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const bstr = atob(arr[1] || '');
+  let n = bstr.length;
+  const u8arr = new Uint8Array(n);
+  while (n--) {
+    u8arr[n] = bstr.charCodeAt(n);
+  }
+  return new File([u8arr], fileName, { type: mime });
 }
 
 export function loginParticipant(credentials: {
@@ -108,6 +300,7 @@ export interface ParticipantProfileDetail {
 
 export function getSavedParticipantUser(): ParticipantUser | null {
   if (typeof window === 'undefined') return null;
+  if (!getParticipantToken()) return null;
   try {
     const raw = localStorage.getItem(USER_KEY);
     return raw ? (JSON.parse(raw) as ParticipantUser) : null;
@@ -120,6 +313,17 @@ export async function fetchParticipantProfile(): Promise<ParticipantProfileDetai
   const res = await participantFetch<{ data: ParticipantProfileDetail }>(
     '/api/v1/profile'
   );
+  if (typeof window !== 'undefined' && res.data) {
+    localStorage.setItem(
+      USER_KEY,
+      JSON.stringify({
+        id: res.data.id,
+        full_name: res.data.full_name,
+        phone_number: res.data.phone_number,
+        email: res.data.email || null,
+      })
+    );
+  }
   return res.data;
 }
 
@@ -197,6 +401,31 @@ export function changeParticipantPassword(payload: {
   });
 }
 
+export interface BannerItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  cta_label: string;
+  category_slug: string;
+  target_url: string;
+  bg_color: string;
+  image_url: string;
+  sort_order: number;
+  is_active: boolean;
+}
+
+export async function fetchPublicBanners(category?: string): Promise<BannerItem[]> {
+  const qs = new URLSearchParams({ active_only: 'true' });
+  if (category && category.trim() !== '') {
+    qs.set('category', category.trim());
+  }
+  const res = await participantFetch<{ data?: BannerItem[] }>(
+    `/api/v1/banners?${qs.toString()}`,
+    { skipAuthRedirect: true }
+  );
+  return Array.isArray(res?.data) ? res.data : [];
+}
+
 export interface LegalContentItem {
   id: string;
   content_slug: string;
@@ -212,4 +441,197 @@ export async function fetchLegalContentBySlug(
     `/api/v1/legal/${slug}`
   );
   return res.data;
+}
+
+export interface InsuranceCategory {
+  id: string;
+  category_name: string;
+  name?: string;
+  slug?: string;
+  icon_url?: string | null;
+}
+
+export interface PolicyItem {
+  id: string;
+  policy_number?: string;
+  product_name?: string;
+  status?: string;
+}
+
+export async function fetchCategories(): Promise<InsuranceCategory[]> {
+  const res = await participantFetch<{ data?: InsuranceCategory[] } | InsuranceCategory[]>(
+    '/api/v1/categories',
+    { skipAuthRedirect: true }
+  );
+  return Array.isArray(res) ? res : res.data || [];
+}
+
+export async function fetchActivePolicies(): Promise<PolicyItem[]> {
+  if (!getParticipantToken()) return [];
+
+  const normalizeList = (raw: unknown): PolicyItem[] => {
+    const arr = Array.isArray(raw)
+      ? raw
+      : Array.isArray((raw as { data?: unknown[] })?.data)
+        ? (raw as { data: Record<string, unknown>[] }).data
+        : [];
+
+    return arr.map((item) => {
+      const row = (item || {}) as Record<string, unknown>;
+      return {
+        id: String(row.id || ''),
+        policy_number: String(row.policy_number ?? row.policyNumber ?? ''),
+        product_name: String(row.product_name ?? row.productName ?? ''),
+        status: String(row.status ?? row.rawStatus ?? ''),
+      };
+    });
+  };
+
+  try {
+    const res = await participantFetch<{ data?: unknown[] } | unknown[]>(
+      '/api/v1/policies/active',
+      { skipAuthRedirect: true }
+    );
+    const items = normalizeList(res);
+    if (items.length > 0) return items;
+  } catch {
+    // fallback ke endpoint list polis aktif tanpa memicu auto-logout
+  }
+
+  try {
+    const res = await participantFetch<{ data?: unknown[] } | unknown[]>(
+      '/api/v1/policies?tab=aktif',
+      { skipAuthRedirect: true }
+    );
+    return normalizeList(res);
+  } catch {
+    return [];
+  }
+}
+
+export interface InsurancePartner {
+  id: string;
+  company_name?: string | null;
+  logo_text?: string | null;
+  logo_color?: string | null;
+  logo_url?: string | null;
+}
+
+export async function fetchPartners(): Promise<InsurancePartner[]> {
+  const res = await participantFetch<
+    { data?: InsurancePartner[] } | InsurancePartner[]
+  >('/api/v1/partners', { skipAuthRedirect: true });
+  return Array.isArray(res) ? res : res.data || [];
+}
+
+export interface ParticipantVehicleMasterItem {
+  id: string;
+  vehicle_category: string;
+  vehicle_type: string;
+  brand_name: string;
+  series_name: string;
+  model_name: string;
+  year: number;
+  market_price: number;
+  usage_type: string;
+}
+
+export async function fetchParticipantVehicleMaster(params?: {
+  vehicle_category?: string;
+  vehicle_type?: string;
+  brand?: string;
+  series?: string;
+  model?: string;
+  year?: string;
+  limit?: number;
+}): Promise<ParticipantVehicleMasterItem[]> {
+  const qs = new URLSearchParams();
+  if (params?.vehicle_category && params.vehicle_category !== 'ALL') {
+    qs.set('vehicle_category', params.vehicle_category);
+  }
+  if (params?.vehicle_type && params.vehicle_type !== 'ALL') {
+    qs.set('vehicle_type', params.vehicle_type);
+  }
+  if (params?.brand && params.brand !== 'ALL') {
+    qs.set('brand', params.brand);
+  }
+  if (params?.series && params.series !== 'ALL') {
+    qs.set('series', params.series);
+  }
+  if (params?.model && params.model !== 'ALL') {
+    qs.set('model', params.model);
+  }
+  if (params?.year && params.year !== 'ALL') {
+    qs.set('year', params.year);
+  }
+  if (params?.limit) {
+    qs.set('limit', String(params.limit));
+  }
+
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await participantFetch<{
+    data?: ParticipantVehicleMasterItem[];
+  }>(`/api/v1/vehicles/master${query}`);
+  return res.data || [];
+}
+
+export function requestForgotPasswordOtp(phoneNumber: string) {
+  return participantFetch<{ message: string }>('/api/v1/auth/forgot-password/request-otp', {
+    method: 'POST',
+    body: JSON.stringify({ phone_number: phoneNumber }),
+  });
+}
+
+export function resetParticipantPasswordWithOtp(payload: {
+  phone_number: string;
+  otp_code: string;
+  new_password: string;
+}) {
+  return participantFetch<{ message: string }>('/api/v1/auth/forgot-password/reset', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface ParticipantProductItem {
+  id: string;
+  product_name: string;
+  provider_name?: string;
+  provider_logo_url?: string | null;
+  category_id?: string;
+  category_name?: string;
+  category_slug?: string;
+  period_label?: string;
+  price?: number;
+  price_from?: string;
+  summary?: string;
+}
+
+export async function fetchParticipantProducts(params?: {
+  category?: string;
+  search?: string;
+}): Promise<ParticipantProductItem[]> {
+  const qs = new URLSearchParams();
+  if (params?.category) qs.set('category', params.category);
+  if (params?.search) qs.set('search', params.search);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await participantFetch<
+    { data?: ParticipantProductItem[] } | ParticipantProductItem[]
+  >(`/api/v1/products${query}`, { skipAuthRedirect: true });
+  return Array.isArray(res) ? res : res.data || [];
+}
+
+export interface VehicleOptionsResponse {
+  categories: string[];
+  typesByCat: Record<string, string[]>;
+}
+
+export async function fetchVehicleOptions(): Promise<VehicleOptionsResponse> {
+  const res = await participantFetch<{ data?: VehicleOptionsResponse }>(
+    '/api/v1/vehicles/options'
+  );
+  return {
+    categories: res.data?.categories || [],
+    typesByCat: res.data?.typesByCat || {},
+  };
 }

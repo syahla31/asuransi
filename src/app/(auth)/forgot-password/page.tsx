@@ -8,23 +8,19 @@ export default function ForgotPasswordPage() {
   const router = useRouter();
   const [step, setStep] = useState<'phone' | 'otp' | 'reset'>('phone');
 
-  // State Step 1: Nomor Telepon & Error Toast
   const [phone, setPhone] = useState('');
   const [errorToast, setErrorToast] = useState('');
 
-  // State Step 2: 4 Digit OTP
-  const [otp, setOtp] = useState(['', '', '', '']);
+  const [otp, setOtp] = useState(['', '', '', '', '', '']);
   const [timer, setTimer] = useState(58);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
-  // State Step 3: Kata Sandi Baru
   const [newPass, setNewPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
   const [showNewPass, setShowNewPass] = useState(false);
   const [showConfirmPass, setShowConfirmPass] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
 
-  // Timer OTP
   useEffect(() => {
     if (step !== 'otp' || timer <= 0) return;
     const interval = setInterval(() => setTimer((prev) => prev - 1), 1000);
@@ -36,7 +32,6 @@ export default function ForgotPasswordPage() {
     setTimeout(() => setErrorToast(''), 3000);
   };
 
-  // Submit Nomor Telepon
   const handleSendOtp = (e: React.FormEvent) => {
     e.preventDefault();
     if (phone.trim().length < 10) {
@@ -45,22 +40,20 @@ export default function ForgotPasswordPage() {
     }
     setErrorToast('');
     setTimer(58);
-    setOtp(['', '', '', '']);
+    setOtp(['', '', '', '', '', '']);
     setStep('otp');
   };
 
-  // Input 4 Digit OTP
   const handleOtpChange = (index: number, value: string) => {
     if (!/^\d*$/.test(value)) return;
     const updated = [...otp];
     updated[index] = value.slice(-1);
     setOtp(updated);
 
-    if (value && index < 3) {
+    if (value && index < 5) {
       inputRefs.current[index + 1]?.focus();
     }
 
-    // Jika 4 digit terisi penuh, otomatis masuk ke form Buat Kata Sandi Baru
     if (updated.every((d) => d !== '')) {
       setTimeout(() => {
         setStep('reset');
@@ -74,7 +67,6 @@ export default function ForgotPasswordPage() {
     }
   };
 
-  // Submit Kata Sandi Baru
   const handleResetPassword = (e: React.FormEvent) => {
     e.preventDefault();
     if (newPass.length < 6) {
@@ -113,7 +105,6 @@ export default function ForgotPasswordPage() {
           'linear-gradient(180deg, #830958 0%, #9E0E5B 55%, #B01260 100%)',
       }}
     >
-      {/* Tombol Back Bulat Transparan di Kiri Atas (Muncul di Step Phone & Reset) */}
       {step !== 'otp' && (
         <div className="w-full max-w-[380px] flex items-center mb-5">
           <button
@@ -127,7 +118,6 @@ export default function ForgotPasswordPage() {
         </div>
       )}
 
-      {/* STEP 1: INPUT NOMOR TELEPON TERDAFTAR */}
       {step === 'phone' && (
         <div className="w-full max-w-[380px] flex flex-col items-center">
           <h1 className="text-[18px] font-bold mb-14">Lupa Kata Sandi</h1>
@@ -136,7 +126,6 @@ export default function ForgotPasswordPage() {
             onSubmit={handleSendOtp}
             className="w-full bg-[#C47BA3]/95 rounded-[20px] px-5 pt-14 pb-7 relative shadow-lg"
           >
-            {/* Logo Perisai Menumpuk */}
             <div className="absolute -top-12 left-1/2 -translate-x-1/2 w-[84px] h-[84px]">
               <img
                 src="/images/logo.svg"
@@ -150,7 +139,6 @@ export default function ForgotPasswordPage() {
               melalui whatsapp
             </p>
 
-            {/* Input Nomor Telepon + Toast Error Merah di Atasnya */}
             <div className="relative mb-5">
               {errorToast && (
                 <div className="absolute -top-3 left-1/2 -translate-x-1/2 z-20 bg-[#B91C1C] text-white text-[11.5px] font-medium px-3.5 py-2 rounded-md shadow-md flex items-center gap-2 whitespace-nowrap">
@@ -186,9 +174,8 @@ export default function ForgotPasswordPage() {
         </div>
       )}
 
-      {/* STEP 2: MASUKKAN KODE OTP (4 KOTAK PERSEGI + TITIK PUTIH) */}
       {step === 'otp' && (
-        <div className="w-full max-w-[360px] flex flex-col items-center text-center pt-16">
+        <div className="w-full max-w-[380px] flex flex-col items-center text-center pt-16">
           <h1 className="text-[19px] font-bold mb-4">Masukkan Kode OTP</h1>
           <p className="text-[12.5px] text-white/95">
             Kode OTP telah kami kirim ke nomor
@@ -197,8 +184,7 @@ export default function ForgotPasswordPage() {
             {phone || '081312365478'}
           </p>
 
-          {/* 4 Kotak OTP Besar */}
-          <div className="grid grid-cols-4 gap-3.5 w-full max-w-[300px] mb-12">
+          <div className="grid grid-cols-6 gap-2.5 w-full mb-12">
             {otp.map((digit, index) => (
               <div key={index} className="relative">
                 <input
@@ -211,10 +197,10 @@ export default function ForgotPasswordPage() {
                   value={digit}
                   onChange={(e) => handleOtpChange(index, e.target.value)}
                   onKeyDown={(e) => handleOtpKeyDown(index, e)}
-                  className="w-full h-[66px] bg-[#C47BA3]/95 rounded-[12px] text-center text-transparent caret-white focus:outline-none focus:ring-2 focus:ring-white/80"
+                  className="w-full h-[60px] bg-[#C47BA3]/95 rounded-[12px] text-center text-transparent caret-white focus:outline-none focus:ring-2 focus:ring-white/80"
                 />
                 {digit && (
-                  <span className="w-3.5 h-3.5 rounded-full bg-white absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none" />
+                  <span className="w-3 h-3 rounded-full bg-white absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none" />
                 )}
               </div>
             ))}
@@ -244,7 +230,6 @@ export default function ForgotPasswordPage() {
         </div>
       )}
 
-      {/* STEP 3: SILAKAN BUAT KATA SANDI BARU */}
       {step === 'reset' && (
         <div className="w-full max-w-[380px] flex flex-col items-center">
           <h1 className="text-[18px] font-bold mb-14">Lupa Kata Sandi</h1>
@@ -253,7 +238,6 @@ export default function ForgotPasswordPage() {
             onSubmit={handleResetPassword}
             className="w-full bg-[#C47BA3]/95 rounded-[20px] px-5 pt-14 pb-7 relative shadow-lg"
           >
-            {/* Logo Perisai Menumpuk */}
             <div className="absolute -top-12 left-1/2 -translate-x-1/2 w-[84px] h-[84px]">
               <img
                 src="/images/logo.svg"
@@ -266,7 +250,6 @@ export default function ForgotPasswordPage() {
               Silakan Buat Kata Sandi Baru
             </p>
 
-            {/* Toast Error Jika Password Kurang / Tidak Cocok */}
             {errorToast && (
               <div className="mb-3 bg-[#B91C1C] text-white text-[11.5px] font-medium px-3.5 py-2 rounded-md flex items-center gap-2">
                 <AlertCircle size={15} className="shrink-0" />
@@ -274,7 +257,6 @@ export default function ForgotPasswordPage() {
               </div>
             )}
 
-            {/* Input Kata Sandi Baru */}
             <div className="mb-1.5">
               <div className="bg-white rounded-[10px] px-4 h-[54px] flex items-center justify-between">
                 <div className="w-full pr-2">
@@ -306,7 +288,6 @@ export default function ForgotPasswordPage() {
               *Kata Sandi minimal 6 karakter
             </p>
 
-            {/* Input Konfirmasi Kata Sandi */}
             <div className="bg-white rounded-[10px] px-4 h-[54px] flex items-center justify-between mb-6">
               <div className="w-full pr-2">
                 {confirmPass && (
@@ -342,7 +323,6 @@ export default function ForgotPasswordPage() {
         </div>
       )}
 
-      {/* MODAL SUKSES: KATA SANDI BERHASIL DIUBAH */}
       {showSuccessModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
           <div className="w-full max-w-[310px] bg-white rounded-2xl py-9 px-6 flex flex-col items-center text-center shadow-xl">

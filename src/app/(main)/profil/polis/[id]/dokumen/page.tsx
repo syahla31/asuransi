@@ -1,58 +1,329 @@
 'use client';
 
-import React, { useState, Suspense } from 'react';
+import React, { useState, useEffect, Suspense } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, ChevronDown, ChevronUp, ChevronRight } from 'lucide-react';
-import { MOCK_POLICIES } from '@/lib/mockPolicies';
-import { formatRupiah } from '@/lib/mockAccidentProducts';
-import ProductInfoOverlay from '@/components/ProductInfoOverlay';
+import { ArrowLeft, ChevronDown, ChevronUp, ChevronRight, X } from 'lucide-react';
+import { getParticipantToken, notifyParticipantUnauthorized } from '@/lib/api';
+
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
+).replace(/\/+$/, '');
+
+interface BenefitItem {
+  risk?: string;
+  coverage?: string;
+  compensation?: string;
+}
+
+interface ExclusionGroupItem {
+  title?: string;
+  items?: string[];
+}
+
+interface PolicyDetailDoc {
+  id: string;
+  policyNumber: string;
+  tab: 'diajukan' | 'aktif' | 'kedaluwarsa';
+  category: string;
+  provider: string;
+  providerLogo: string;
+  providerContact?: {
+    phone?: string;
+    email?: string;
+    website?: string;
+    address?: string;
+  };
+  productName: string;
+  period: string;
+  coverageType: string;
+  price: number;
+  validUntil: string;
+  orderDate?: string;
+  status: string;
+  paymentBypassed?: boolean;
+  description?: string;
+  insured?: {
+    name?: string;
+    nik?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+  };
+  beneficiary?: {
+    full_name?: string;
+    relationship?: string;
+  };
+  benefits?: BenefitItem[];
+  terms?: string[];
+  exclusions?: Array<string | ExclusionGroupItem>;
+}
+
+function formatRupiah(amount: number): string {
+  return 'Rp ' + Math.round(amount || 0).toLocaleString('id-ID');
+}
 
 function DokumenPolisContent() {
-  const params = useParams();
+  const params = useParams<{ id: string }>();
   const router = useRouter();
+  const policyId = params?.id || '';
 
-  const policy =
-    MOCK_POLICIES.find((p) => p.id === params.id) || MOCK_POLICIES[0];
-
+  const [policy, setPolicy] = useState<PolicyDetailDoc | null>(null);
+  const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'data' | 'manfaat' | 'klaim'>('data');
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     perluasan: false,
     tertanggung: false,
-    kendaraan: false,
-    perjalanan: false,
     ahliWaris: false,
   });
   const [showExclusions, setShowExclusions] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
+
+  const handleDownloadPolicyPdf = async () => {
+    if (!policy || downloadingPdf) return;
+    const token = getParticipantToken();
+    if (!token) {
+      notifyParticipantUnauthorized('session_expired', token);
+      return;
+    }
+
+    setDownloadingPdf(true);
+    setDownloadError('');
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/policies/${encodeURIComponent(policy.id)}/document`,
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        }
+      );
+
+      if (res.status === 401) {
+        notifyParticipantUnauthorized('session_expired', token);
+        return;
+      }
+
+      if (res.status === 403) {
+        throw new Error(
+          'Anda tidak memiliki akses untuk mengunduh dokumen polis ini.'
+        );
+      }
+
+      if (res.status === 404) {
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(
+          errPayload?.message ||
+            'Dokumen polis tidak ditemukan atau endpoint unduhan belum tersedia.'
+        );
+      }
+
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        throw new Error(errPayload?.message || 'Gagal mengunduh dokumen polis');
+      }
+
+      const blob = await res.blob();
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const match = disposition.match(/filename="?([^";]+)"?/i);
+      const safePol = (policy.policyNumber || policy.id).replace(
+        /[^a-zA-Z0-9_-]/g,
+        '-'
+      );
+      const filename = match?.[1] || `Polis-${safePol}.pdf`;
+
+      const blobUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
+    } catch (err) {
+      setDownloadError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengunduh dokumen polis PDF'
+      );
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    const token = getParticipantToken();
+    if (!token || !API_BASE || !policyId) {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    fetch(`${API_BASE}/api/v1/policies/${encodeURIComponent(policyId)}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        setPolicy(payload?.data || null);
+      })
+      .catch(() => {
+        if (!active) return;
+        setPolicy(null);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [policyId]);
 
   const toggleSection = (key: string) => {
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  if (loading) {
+    return (
+      <div className="min-h-dvh bg-[#F7F7F7] flex items-center justify-center text-[13px] text-gray-500">
+        Memuat dokumen polis...
+      </div>
+    );
+  }
+
+  if (!policy) {
+    return (
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col items-center justify-center p-6 text-center">
+        <p className="text-[14px] text-gray-600 mb-3">Dokumen polis tidak ditemukan.</p>
+        <button
+          type="button"
+          onClick={() => router.back()}
+          className="px-4 py-2 rounded-xl bg-[#F5A623] text-white text-[13px] font-semibold cursor-pointer"
+        >
+          Kembali
+        </button>
+      </div>
+    );
+  }
+
   const getStatusDisplay = () => {
     if (policy.tab === 'diajukan') {
-      return {
-        text: 'Permohonan Asuransi',
-        color: 'text-[#F5A623]',
-      };
+      return { text: policy.status || 'Permohonan Asuransi', color: 'text-[#F5A623]' };
     }
     if (policy.status === 'Aktif') {
-      return {
-        text: 'Aktif',
-        color: 'text-[#2E7D32]',
-      };
+      return { text: 'Aktif', color: 'text-[#2E7D32]' };
     }
-    return {
-      text: policy.status,
-      color: 'text-[#D32F2F]',
-    };
+    return { text: policy.status, color: 'text-[#D32F2F]' };
   };
 
   const statusInfo = getStatusDisplay();
   const shortCategory = policy.category.replace('Asuransi ', '');
+  const benefits = Array.isArray(policy.benefits) ? policy.benefits : [];
+  const rawExclusions = Array.isArray(policy.exclusions) ? policy.exclusions : [];
+
+  const exclusionGroups: ExclusionGroupItem[] = rawExclusions.map((item, idx) => {
+    if (typeof item === 'string') {
+      return {
+        title: `Ketentuan ${idx + 1}`,
+        items: [item],
+      };
+    }
+    return {
+      title: item?.title || `Ketentuan ${idx + 1}`,
+      items: Array.isArray(item?.items) ? item.items : [],
+    };
+  });
+
+  if (showExclusions) {
+    return (
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col pb-10">
+        <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
+          <div className="max-w-3xl mx-auto px-4 md:px-6 h-14 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowExclusions(false)}
+              aria-label="Kembali dari Pengecualian"
+              className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
+            >
+              <X size={20} />
+            </button>
+            <h1 className="text-[16px] font-bold text-gray-900">Pengecualian</h1>
+          </div>
+        </header>
+
+        <div className="bg-white border-b border-gray-100">
+          <div className="max-w-3xl mx-auto px-4 md:px-6 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-12 h-9 rounded-lg bg-gray-50 border border-gray-100 flex items-center justify-center p-1 shrink-0">
+                {policy.providerLogo ? (
+                  <img
+                    src={policy.providerLogo}
+                    alt={policy.productName}
+                    className="max-h-7 object-contain"
+                  />
+                ) : (
+                  <span className="text-[11px] font-extrabold text-[#0284C7]">
+                    {(policy.provider || 'AS').slice(0, 2).toUpperCase()}
+                  </span>
+                )}
+              </div>
+              <span className="text-[14px] font-bold text-gray-900 truncate">
+                {policy.productName}
+              </span>
+            </div>
+
+            <div className="text-right shrink-0">
+              <p className="text-[11px] text-gray-500">Periode Perlindungan</p>
+              <p className="text-[13.5px] font-bold text-gray-900">
+                {policy.period}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4">
+          <div className="bg-white rounded-2xl p-4 border border-gray-100 shadow-2xs">
+            <h2 className="text-[14px] font-bold text-gray-900 pb-3 border-b border-gray-100">
+              Pengecualian
+            </h2>
+
+            {exclusionGroups.length > 0 ? (
+              <div className="pt-4 space-y-5">
+                {exclusionGroups.map((group, idx) => (
+                  <div key={idx} className="space-y-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <span className="w-6 h-6 rounded-full bg-[#FCEBF3] text-[#D81B60] text-[12px] font-bold flex items-center justify-center shrink-0">
+                        {idx + 1}
+                      </span>
+                      <h3 className="text-[13.5px] font-bold text-gray-900">
+                        {group.title || `Ketentuan ${idx + 1}`}
+                      </h3>
+                    </div>
+
+                    <div className="pl-8.5 space-y-2.5 text-[12.5px] text-gray-800 leading-relaxed">
+                      {(group.items || []).map((line, lineIdx) => (
+                        <p key={lineIdx}>{line}</p>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="pt-4 text-[12.5px] text-gray-500">
+                Data pengecualian belum tersedia.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-dvh bg-[#F7F7F7] flex flex-col pb-24">
-      {/* Header Putih */}
       <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
         <div className="max-w-3xl mx-auto px-4 md:px-6 h-14 flex items-center gap-3">
           <button
@@ -67,20 +338,22 @@ function DokumenPolisContent() {
       </header>
 
       <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4 space-y-4">
-        {/* Banner Produk Ungu-Magenta */}
         <div
           className="rounded-2xl p-4 text-white flex items-center gap-3.5 shadow-xs"
-          style={{
-            background:
-              'linear-gradient(135deg, #830958 0%, #B81260 100%)',
-          }}
+          style={{ background: 'linear-gradient(135deg, #830958 0%, #B81260 100%)' }}
         >
           <div className="bg-white rounded-xl p-2 w-16 h-12 flex items-center justify-center shrink-0">
-            <img
-              src={policy.providerLogo}
-              alt={policy.productName}
-              className="max-h-9 object-contain"
-            />
+            {policy.providerLogo ? (
+              <img
+                src={policy.providerLogo}
+                alt={policy.productName}
+                className="max-h-9 object-contain"
+              />
+            ) : (
+              <span className="text-[11px] font-extrabold text-[#0284C7]">
+                {(policy.provider || 'AS').slice(0, 2).toUpperCase()}
+              </span>
+            )}
           </div>
           <div>
             <h2 className="text-[15.5px] font-bold">{policy.productName}</h2>
@@ -91,7 +364,6 @@ function DokumenPolisContent() {
           </div>
         </div>
 
-        {/* 3 Tab Kapsul (Pill Tabs) */}
         <div className="grid grid-cols-3 gap-2.5">
           {[
             { key: 'data', label: 'Data Polis' },
@@ -103,9 +375,7 @@ function DokumenPolisContent() {
               <button
                 key={t.key}
                 type="button"
-                onClick={() =>
-                  setActiveTab(t.key as 'data' | 'manfaat' | 'klaim')
-                }
+                onClick={() => setActiveTab(t.key as 'data' | 'manfaat' | 'klaim')}
                 className={`py-2.5 px-3 rounded-full text-[12.5px] font-semibold text-center transition-all cursor-pointer ${
                   isActive
                     ? 'bg-[#D81B60] text-white shadow-xs'
@@ -118,124 +388,66 @@ function DokumenPolisContent() {
           })}
         </div>
 
-        {/* TAB 1: DATA POLIS */}
         {activeTab === 'data' && (
           <div className="space-y-3">
-            {/* Kartu Informasi Polis (Selalu Terbuka) */}
             <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
               <h3 className="text-[13.5px] font-bold text-gray-900 pb-3 border-b border-gray-100">
                 Informasi Polis
               </h3>
               <div className="pt-3.5 space-y-2.5 text-[12.5px]">
+                <Row label="Nomor Polis" value={policy.policyNumber || '-'} />
                 <Row label="Nama Produk" value={policy.productName} />
+                <Row label="Provider" value={policy.provider || '-'} />
                 <Row label="Kategori Asuransi" value={shortCategory} />
-                <Row label="Jenis Pertanggungan" value={policy.coverageType} />
+                <Row label="Jenis Pertanggungan" value={policy.coverageType || '-'} />
                 <Row label="Periode Perlindungan" value={policy.period} />
+                {policy.orderDate && (
+                  <Row label="Tanggal Pemesanan" value={policy.orderDate} />
+                )}
                 <Row label="Premi" value={formatRupiah(policy.price)} />
                 {policy.tab !== 'diajukan' && (
-                  <Row
-                    label="Tanggal Berakhir Polis"
-                    value={policy.validUntil}
-                  />
+                  <Row label="Tanggal Berakhir Polis" value={policy.validUntil} />
                 )}
                 <div className="flex items-start justify-between gap-4">
                   <span className="text-gray-500">Status Polis</span>
                   <span className={`font-semibold ${statusInfo.color}`}>
                     {statusInfo.text}
+                    {policy.paymentBypassed ? ' (Simulasi / Dev)' : ''}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Accordion 1: Perluasan Jaminan Asuransi */}
-            {policy.extensions && policy.extensions.length > 0 && (
+            {policy.insured && (
               <AccordionCard
-                title="Perluasan Jaminan Asuransi"
-                isOpen={openSections.perluasan}
-                onToggle={() => toggleSection('perluasan')}
+                title="Data Tertanggung"
+                isOpen={openSections.tertanggung}
+                onToggle={() => toggleSection('tertanggung')}
               >
-                <div className="space-y-2.5 text-[12.5px] text-gray-800">
-                  {policy.extensions.map((ext, idx) => (
-                    <p key={idx}>{ext}</p>
-                  ))}
-                </div>
+                <Row label="Nama Tertanggung" value={policy.insured.name || '-'} />
+                <Row label="NIK" value={policy.insured.nik || '-'} />
+                <Row label="Nomor Telepon" value={policy.insured.phone || '-'} />
+                <Row label="Email" value={policy.insured.email || '-'} />
+                <Row label="Alamat tempat tinggal" value={policy.insured.address || '-'} />
               </AccordionCard>
             )}
 
-            {/* Accordion 2: Data Pemegang Polis / Data Tertanggung */}
-            <AccordionCard
-              title={
-                openSections.tertanggung
-                  ? 'Data Tertanggung'
-                  : 'Data Tertanggung'
-              }
-              isOpen={openSections.tertanggung}
-              onToggle={() => toggleSection('tertanggung')}
-            >
-              <Row label="Nama Tertanggung" value={policy.insured.name} />
-              <Row label="NIK" value={policy.insured.nik} />
-              <Row label="Tanggal Lahir" value={policy.insured.birthDate} />
-              <Row label="Nomor Telepon" value={policy.insured.phone} />
-              <Row label="Email" value={policy.insured.email} />
-              <Row label="Jenis Kelamin" value={policy.insured.gender} />
-              <Row label="Alamat tempat tinggal" value={policy.insured.address} />
-            </AccordionCard>
-
-            {/* Accordion 3: Data Kendaraan */}
-            {policy.vehicle && (
-              <AccordionCard
-                title="Data Kendaraan"
-                isOpen={openSections.kendaraan}
-                onToggle={() => toggleSection('kendaraan')}
-              >
-                <Row label="Jenis Kendaraan" value={policy.vehicle.type} />
-                <Row label="Merk Kendaraan" value={policy.vehicle.brand} />
-                <Row label="Model Kendaraan" value={policy.vehicle.series} />
-                <Row label="Tipe Kendaraan" value={policy.vehicle.model} />
-                <Row label="Tahun Kendaraan" value={policy.vehicle.year} />
-                <Row label="Plat Nomor" value={policy.vehicle.plateNumber} />
-                <Row label="Nomor Rangka" value={policy.vehicle.chassisNumber} />
-                <Row label="Nomor Mesin" value={policy.vehicle.engineNumber} />
-                <Row label="Jenis Penggunaan" value={policy.vehicle.usage} />
-                <Row
-                  label="Kondisi Kendaraan"
-                  value={policy.vehicle.accessories}
-                />
-              </AccordionCard>
-            )}
-
-            {/* Accordion Periode Perjalanan (Jika Asuransi Perjalanan) */}
-            {policy.trip && (
-              <AccordionCard
-                title="Periode Perjalanan"
-                isOpen={openSections.perjalanan}
-                onToggle={() => toggleSection('perjalanan')}
-              >
-                <Row label="Kota Keberangkatan" value={policy.trip.destination} />
-                <Row label="Lama Perjalanan" value={policy.trip.duration} />
-                <Row label="Dari Tanggal" value={policy.trip.startDate} />
-                <Row label="Sampai Tanggal" value={policy.trip.endDate} />
-              </AccordionCard>
-            )}
-
-            {/* Accordion Data Ahli Waris (Jika Ada) */}
             {policy.beneficiary && (
               <AccordionCard
                 title="Data Ahli Waris"
                 isOpen={openSections.ahliWaris}
                 onToggle={() => toggleSection('ahliWaris')}
               >
-                <Row label="Nama Ahli Waris" value={policy.beneficiary.name} />
+                <Row label="Nama Ahli Waris" value={policy.beneficiary.full_name || '-'} />
                 <Row
                   label="Hubungan dengan Tertanggung"
-                  value={policy.beneficiary.relation}
+                  value={policy.beneficiary.relationship || '-'}
                 />
               </AccordionCard>
             )}
           </div>
         )}
 
-        {/* TAB 2: MANFAAT */}
         {activeTab === 'manfaat' && (
           <div className="space-y-3">
             <div className="bg-white rounded-2xl overflow-hidden shadow-2xs border border-gray-100">
@@ -244,105 +456,103 @@ function DokumenPolisContent() {
                 <span>Santunan</span>
               </div>
               <div className="divide-y divide-gray-100 px-4">
-                {policy.benefits.map((b, idx) => (
-                  <div
-                    key={idx}
-                    className="py-3 flex items-start justify-between gap-4 text-[12px]"
-                  >
-                    <span className="text-gray-700 leading-relaxed">
-                      {b.risk}
-                    </span>
-                    <span className="font-bold text-gray-900 shrink-0">
-                      {b.compensation}
-                    </span>
+                {benefits.length > 0 ? (
+                  benefits.map((b, idx) => (
+                    <div
+                      key={idx}
+                      className="py-3 flex items-start justify-between gap-4 text-[12px]"
+                    >
+                      <span className="text-gray-700 leading-relaxed">
+                        {b.risk || 'Perlindungan'}
+                      </span>
+                      <span className="font-bold text-gray-900 shrink-0">
+                        {b.coverage || b.compensation || 'Terjamin'}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="py-4 text-[12.5px] text-gray-600">
+                    {policy.description || 'Rincian manfaat mengikuti ketentuan polis.'}
                   </div>
-                ))}
+                )}
               </div>
             </div>
 
             <button
-                type="button"
-                onClick={() => setShowExclusions(true)}
-                className="w-full bg-[#F5A623] hover:bg-[#E99A15] rounded-full px-5 py-4 flex items-center justify-between text-base font-medium text-white cursor-pointer transition-all duration-200"
-                >
-                <span>Pengecualian</span>
-                <ChevronRight size={18} strokeWidth={2} />
+              type="button"
+              onClick={() => setShowExclusions(true)}
+              className="w-full bg-brand-accent hover:bg-[#E99A15] rounded-full px-5 py-4 flex items-center justify-between text-base font-medium text-white cursor-pointer transition-all duration-200"
+            >
+              <span>Pengecualian</span>
+              <ChevronRight size={18} strokeWidth={2} />
             </button>
           </div>
         )}
 
-        {/* TAB 3: CARA KLAIM */}
         {activeTab === 'klaim' && (
           <div className="space-y-3">
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-              <h3 className="text-[14px] font-bold text-gray-900 pb-3 border-b border-gray-100">
-                Cara Klaim
-              </h3>
-              <div className="pt-4 space-y-3.5">
-                {policy.claimSteps.map((stepText, idx) => (
-                  <div key={idx} className="flex items-start gap-3">
-                    <span className="w-6 h-6 rounded-full bg-[#FCEBF3] text-[#D81B60] text-[12px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                      {idx + 1}
-                    </span>
-                    <p className="text-[13px] text-gray-800 leading-relaxed">
-                      {stepText}
-                    </p>
-                  </div>
-                ))}
+            {Array.isArray(policy.terms) && policy.terms.length > 0 ? (
+              <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-2.5 text-[12.5px] text-gray-800">
+                <h3 className="text-[13.5px] font-bold text-gray-900 pb-2 border-b border-gray-100">
+                  Ketentuan &amp; Informasi Klaim
+                </h3>
+                <ol className="list-decimal pl-5 space-y-2 leading-relaxed">
+                  {policy.terms.map((line, idx) => (
+                    <li key={idx}>{line}</li>
+                  ))}
+                </ol>
               </div>
-            </div>
+            ) : (
+              <div className="bg-white rounded-2xl p-5 text-center shadow-2xs border border-gray-100 text-[13px] text-gray-500">
+                Panduan cara klaim belum tersedia pada data produk ini. Anda
+                tetap dapat mengajukan klaim melalui menu{' '}
+                <strong className="text-gray-700">Klaim Polis</strong>.
+              </div>
+            )}
 
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-              <h3 className="text-[14px] font-bold text-gray-900 pb-3 border-b border-gray-100">
-                Ketentuan Klaim
+            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-2 text-[12.5px]">
+              <h3 className="text-[13.5px] font-bold text-gray-900 pb-2 border-b border-gray-100">
+                Kontak Provider ({policy.provider || 'Mitra Asuransi'})
               </h3>
-              <div className="pt-3.5 space-y-3 text-[13px] text-gray-800 leading-relaxed">
-                {policy.claimRules.map((rule, idx) => (
-                  <p key={idx}>{rule}</p>
-                ))}
-              </div>
+              <Row
+                label="Telepon / Hotline"
+                value={policy.providerContact?.phone || 'Belum tersedia di database'}
+              />
+              <Row
+                label="Email Resmi"
+                value={policy.providerContact?.email || 'Belum tersedia di database'}
+              />
+              <Row
+                label="Website"
+                value={policy.providerContact?.website || 'Belum tersedia di database'}
+              />
+              <Row
+                label="Alamat"
+                value={policy.providerContact?.address || 'Belum tersedia di database'}
+              />
             </div>
           </div>
         )}
       </div>
 
-      {/* Tombol Unduh Dokumen Polis (Untuk Polis Aktif & Kedaluwarsa) */}
       {activeTab === 'data' && policy.tab !== 'diajukan' && (
         <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 p-4 z-30">
-          <div className="max-w-3xl mx-auto">
+          <div className="max-w-3xl mx-auto space-y-2">
+            {downloadError && (
+              <div className="rounded-lg bg-red-50 border border-red-200 px-3 py-2 text-[12px] text-red-700">
+                {downloadError}
+              </div>
+            )}
             <button
               type="button"
-              onClick={() =>
-                alert(`Dokumen Polis ${policy.productName} berhasil diunduh!`)
-              }
-              className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
+              disabled={downloadingPdf}
+              onClick={handleDownloadPolicyPdf}
+              className="w-full h-11.5 rounded-xl bg-brand-accent hover:bg-[#e59819] disabled:opacity-60 text-white font-semibold text-[14px] transition cursor-pointer"
             >
-              Unduh Dokumen Polis
+              {downloadingPdf ? 'Mengunduh Dokumen...' : 'Unduh Dokumen Polis'}
             </button>
           </div>
         </div>
-      )}
-
-      {/* Full-Screen Overlay Pengecualian */}
-      {showExclusions && (
-        <ProductInfoOverlay
-          product={{
-            id: policy.id,
-            name: policy.productName,
-            provider: policy.provider,
-            logo: policy.providerLogo,
-            period: policy.period,
-            maxPurchase: '1 Polis / akun',
-            price: policy.price,
-            benefits: policy.benefits,
-            terms: [],
-            exclusions: policy.exclusions,
-            claimSteps: policy.claimSteps,
-            claimRules: policy.claimRules,
-          }}
-          type="exclusions"
-          onClose={() => setShowExclusions(false)}
-        />
       )}
     </div>
   );

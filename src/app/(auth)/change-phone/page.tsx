@@ -72,7 +72,6 @@ export default function ChangePhonePage() {
           'linear-gradient(180deg, #830958 0%, #9E0E5B 55%, #B01260 100%)',
       }}
     >
-      {/* Tombol Back Lingkaran di Kiri Atas */}
       <div className="w-full max-w-md mx-auto">
         <button
           type="button"
@@ -87,16 +86,12 @@ export default function ChangePhonePage() {
         </button>
       </div>
 
-      {/* ====================================================================
-       * STEP 1: INPUT NOMOR TELEPON BARU (SESUAI GAMBAR 1 & 2)
-       * ==================================================================== */}
       {step === 'input' && (
         <div className="w-full max-w-[380px] mx-auto flex flex-col items-center pt-6">
           <h1 className="text-[19px] font-bold tracking-tight mb-6 text-center">
             Ganti Nomor Telepon
           </h1>
 
-          {/* Ikon Perisai Menjorok di Atas Kartu */}
           <div className="relative z-10 -mb-7">
             <img
               src="/images/logo.svg"
@@ -105,7 +100,6 @@ export default function ChangePhonePage() {
             />
           </div>
 
-          {/* Kartu Translucent Ungu Muda */}
           <form
             onSubmit={handleSendOtp}
             className="w-full bg-white/20 backdrop-blur-xs rounded-3xl pt-11 pb-7 px-5 shadow-sm"
@@ -116,7 +110,6 @@ export default function ChangePhonePage() {
               Kami akan mengirim Kode OTP melalui nomor yang didaftarkan
             </p>
 
-            {/* Input Nomor Telepon (Floating label muncul saat sudah terisi) */}
             <div className="bg-white rounded-xl px-4 h-[56px] flex flex-col justify-center mb-5">
               {phone && (
                 <label className="text-[10.5px] text-gray-400 leading-none mb-1">
@@ -144,9 +137,6 @@ export default function ChangePhonePage() {
         </div>
       )}
 
-      {/* ====================================================================
-       * STEP 2: MASUKKAN KODE OTP 6 DIGIT (SESUAI GAMBAR 3)
-       * ==================================================================== */}
       {step === 'otp' && (
         <div className="flex-1 w-full max-w-[380px] mx-auto flex flex-col justify-between pt-12 pb-2">
           <div className="flex flex-col items-center text-center">
@@ -158,7 +148,6 @@ export default function ChangePhonePage() {
               {phone}
             </p>
 
-            {/* 6 Kotak OTP */}
             <div className="grid grid-cols-6 gap-2.5 w-full mb-10">
               {otp.map((digit, index) => (
                 <input
@@ -200,7 +189,6 @@ export default function ChangePhonePage() {
             )}
           </div>
 
-          {/* Tombol Verifikasi di Bagian Bawah */}
           <div className="pt-6">
             <button
               type="button"
@@ -218,7 +206,6 @@ export default function ChangePhonePage() {
         </div>
       )}
 
-      {/* Modal Sukses Ganti Nomor Telepon */}
       {showSuccessModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
           <div className="w-full max-w-[310px] bg-white rounded-2xl py-9 px-6 flex flex-col items-center text-center shadow-xl">

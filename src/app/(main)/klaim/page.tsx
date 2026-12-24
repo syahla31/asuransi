@@ -1,7 +1,7 @@
-'use client';
+"use client";
 
-import React, { useState, useRef, useEffect, Suspense } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import React, { useState, useRef, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,16 +21,24 @@ import {
   ClipboardCheck,
   Zap,
   X,
-} from 'lucide-react';
-import { MOCK_POLICIES, PolicyItem } from '@/lib/mockPolicies';
-import { formatRupiah } from '@/lib/mockAccidentProducts';
+} from "lucide-react";
+import {
+  getParticipantToken,
+  uploadParticipantClaimDocument,
+  dataUrlToFile,
+} from "@/lib/api";
+import FilterDropdown from "@/components/FilterDropdown";
+import { formatRupiah } from "@/lib/mockAccidentProducts";
 
-type ClaimTab = 'diproses' | 'selesai' | 'batal';
+const API_BASE = process.env.NEXT_PUBLIC_API_URL;
+
+type ClaimTab = "diproses" | "selesai" | "batal";
 
 interface ClaimListItem {
   id: string;
   tab: ClaimTab;
-  policyId: string;
+  policyId?: string;
+  claimNumber?: string;
   productName: string;
   provider: string;
   providerLogo: string;
@@ -40,495 +48,236 @@ interface ClaimListItem {
   submittedDate: string;
 }
 
-const INITIAL_CLAIM_LIST: ClaimListItem[] = [
-  {
-    id: 'clm-01',
-    tab: 'diproses',
-    policyId: 'pol-004',
-    productName: 'Otomate Solitaire',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Kendaraan',
-    period: '1 Tahun',
-    claimStatus: 'Pengajuan Klaim',
-    submittedDate: '6 Agustus 2026',
-  },
-  {
-    id: 'clm-02',
-    tab: 'diproses',
-    policyId: 'pol-005',
-    productName: 'ACATravelling',
-    provider: 'ACA Asuransi',
-    providerLogo: '/images/aca.png',
-    categoryLabel: 'Asuransi Perjalanan',
-    period: '5 Hari',
-    claimStatus: 'Pengajuan Klaim',
-    submittedDate: '31 November 2025',
-  },
-];
+interface BenefitEntry {
+  risk?: string;
+  coverage?: string;
+  compensation?: string;
+}
 
-const BENEFITS_BY_CATEGORY: Record<string, string[]> = {
-  'Asuransi Kecelakaan': [
-    'Meninggal dunia karena kecelakaan lalu lintas dan non lalu lintas',
-    'Meninggal dunia bukan karena kecelakaan lalu lintas dan non lalu lintas',
-    'Cacat Tetap total karena kecelakaan lalu lintas dan non lalu lintas',
-    'Biaya perawatan atau pengobatan akibat kecelakaan lalu lintas',
-  ],
-  'Asuransi Kendaraan': [
-    'Kerusakan Sebagian pada Kendaraan',
-    'Kerusakan Sebagian Kendaraan dan Tuntutan dari Pihak ketiga',
-    'Kehilangan Sebagian pada Kendaraan',
-    'Kehilangan Total Kendaraan',
-    'Kerusakan Total Kendaraan',
-  ],
-  'Asuransi Perjalanan': [
-    'Biaya perawatan medis darurat selama perjalanan',
-    'Pembatalan atau penundaan jadwal perjalanan',
-    'Kehilangan atau kerusakan bagasi dan barang pribadi',
-    'Meninggal dunia atau cacat tetap akibat kecelakaan perjalanan',
-  ],
-};
+interface PolicyClaimEligibility {
+  canClaim: boolean;
+  hasCompletedFinal: boolean;
+  hasCompletedMedical?: boolean;
+  medicalBlocked?: boolean;
+  completedClaimNumber?: string;
+  completedClaimType?: string;
+  blockedReason?: string;
+  medicalBlockedReason?: string;
+  medicalRule?: string;
+}
 
-const LOSS_CAUSES = [
-  'Gempa Bumi/Tsunami',
-  'Banjir Termasuk Angin Topan',
-  'Kecelakaan',
-  'Pencurian',
-];
+interface PolicyRecord {
+  id: string;
+  policyNumber?: string;
+  tab?: "diajukan" | "aktif" | "kedaluwarsa";
+  category: string;
+  provider: string;
+  providerLogo: string;
+  productName: string;
+  period: string;
+  coverageType?: string;
+  price: number;
+  validUntil: string;
+  status: string;
+  claimEligibility?: PolicyClaimEligibility;
+  insured?: {
+    name?: string;
+    nik?: string;
+    phone?: string;
+    email?: string;
+    address?: string;
+  };
+  beneficiary?: {
+    full_name?: string;
+    relationship?: string;
+  };
+  benefits?: BenefitEntry[];
+}
 
-const OTHER_IMPACTS = [
-  'TJHPK (Tanggung Jawab Hukum Pihak Ketiga)',
-  'Kecelakaan Diri',
-  'Kecelakaan Penumpang',
-  'Tidak Ada',
-];
-
-const REPLACEMENT_METHODS = [
-  {
-    id: 'Perbaikan Kendaraan',
-    title: 'Perbaikan Kendaraan',
-    subtitle: 'Perbaikan oleh bengkel rekanan/non rekanan',
-    icon: 'wrench' as const,
-  },
-  {
-    id: 'Reimbursement',
-    title: 'Reimbursement',
-    subtitle: 'Penggantian biaya perbaikan kendaraan',
-    icon: 'receipt' as const,
-  },
-  {
-    id: 'Penggantian Total',
-    title: 'Penggantian Total',
-    subtitle: 'Untuk kehilangan total atau kerusakan >75%',
-    icon: 'total' as const,
-  },
-];
+interface DbDocumentDetail {
+  name: string;
+  has_options?: boolean;
+  options?: string[];
+}
 
 interface RequiredDocConfig {
   key: string;
   title: string;
   uploadTitle?: string;
   subtitle?: string;
-  inputType?: 'camera' | 'file_upload';
+  inputType?: "camera" | "file_upload";
   templateLabel?: string;
   isRadioGroup?: boolean;
   radioPrompt?: string;
   radioOptions?: string[];
 }
 
+const BENEFITS_BY_CATEGORY: Record<string, string[]> = {
+  "Asuransi Kecelakaan": [
+    "Meninggal dunia karena kecelakaan lalu lintas dan non lalu lintas",
+    "Meninggal dunia bukan karena kecelakaan lalu lintas dan non lalu lintas",
+    "Cacat Tetap total karena kecelakaan lalu lintas dan non lalu lintas",
+    "Biaya perawatan atau pengobatan akibat kecelakaan lalu lintas",
+  ],
+  "Asuransi Kendaraan": [
+    "Kerusakan Sebagian pada Kendaraan",
+    "Kerusakan Sebagian Kendaraan dan Tuntutan dari Pihak ketiga",
+    "Kehilangan Sebagian pada Kendaraan",
+    "Kehilangan Total Kendaraan",
+    "Kerusakan Total Kendaraan",
+  ],
+  "Asuransi Perjalanan": [
+    "Biaya perawatan medis darurat selama perjalanan",
+    "Pembatalan atau penundaan jadwal perjalanan",
+    "Kehilangan atau kerusakan bagasi dan barang pribadi",
+    "Meninggal dunia atau cacat tetap akibat kecelakaan perjalanan",
+  ],
+};
+
+const LOSS_CAUSES = [
+  "Gempa Bumi/Tsunami",
+  "Banjir Termasuk Angin Topan",
+  "Kecelakaan",
+  "Pencurian",
+];
+
+const OTHER_IMPACTS = [
+  "TJHPK (Tanggung Jawab Hukum Pihak Ketiga)",
+  "Kecelakaan Diri",
+  "Kecelakaan Penumpang",
+  "Tidak Ada",
+];
+
+const REPLACEMENT_METHODS = [
+  {
+    id: "Perbaikan Kendaraan",
+    title: "Perbaikan Kendaraan",
+    subtitle: "Perbaikan oleh bengkel rekanan/non rekanan",
+    icon: "wrench" as const,
+  },
+  {
+    id: "Reimbursement",
+    title: "Reimbursement",
+    subtitle: "Penggantian biaya perbaikan kendaraan",
+    icon: "receipt" as const,
+  },
+  {
+    id: "Penggantian Total",
+    title: "Penggantian Total",
+    subtitle: "Untuk kehilangan total atau kerusakan >75%",
+    icon: "total" as const,
+  },
+];
+
 const BANK_OPTIONS = [
-  'BCA',
-  'BNI',
-  'BRI',
-  'Mandiri',
-  'CIMB Niaga',
-  'Bank Permata',
-  'BSI',
+  "BCA",
+  "BNI",
+  "BRI",
+  "Mandiri",
+  "CIMB Niaga",
+  "Bank Permata",
+  "BSI",
 ];
 
 const HEIR_RELATION_OPTIONS = [
-  'Orang tua',
-  'Suami / Istri',
-  'Anak',
-  'Saudara Kandung',
+  "Orang tua",
+  "Suami / Istri",
+  "Pasangan",
+  "Anak",
+  "Saudara Kandung",
 ];
 
-function getRequiredDocsForBenefit(
-  category: string,
-  benefit: string
+function slugKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
+function buildDocsFromDbConfig(
+  documentsDetail: DbDocumentDetail[],
+  documents: string[],
+  forms: string[],
 ): RequiredDocConfig[] {
-  const lower = benefit.toLowerCase();
+  const out: RequiredDocConfig[] = [];
 
-  if (category === 'Asuransi Kendaraan') {
-    if (lower.includes('kerusakan total')) {
-      return [
-        {
-          key: 'ktp_tertanggung',
-          title: 'E-KTP Tertanggung',
-          inputType: 'camera',
-        },
-        { key: 'stnk', title: 'STNK', inputType: 'camera' },
-        {
-          key: 'sim_pengemudi',
-          title: 'SIM Pengemudi',
-          inputType: 'camera',
-        },
-        {
-          key: 'surat_kepolisian',
-          title: 'Surat dari Kepolisian Setempat',
-          inputType: 'camera',
-        },
-        {
-          key: 'surat_kaditrese_polda',
-          title: 'Surat Kaditrese Polda',
-          inputType: 'camera',
-        },
-        {
-          key: 'faktur_pembelian',
-          title: 'Faktur Pembelian',
-          inputType: 'camera',
-        },
-        {
-          key: 'sertifikat_kendaraan',
-          title: 'Sertifikat Kendaraan',
-          inputType: 'camera',
-        },
-        {
-          key: 'dokumen_kir',
-          title: 'Dokumen KIR (untuk kendaraan yang wajib KIR)',
-          inputType: 'camera',
-        },
-        {
-          key: 'buku_bpkb',
-          title: 'Buku BPKB',
-          inputType: 'camera',
-        },
-        {
-          key: 'surat_blokir_polda',
-          title: 'Surat Blokir Polda',
-          inputType: 'camera',
-        },
-        {
-          key: 'lkkb',
-          title: 'Laporan Kerugian Kendaraan Bermotor (LKKB)',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-        {
-          key: 'surat_subrogasi',
-          title: 'Surat Subrogasi',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-        {
-          key: 'surat_ctl',
-          title: 'Surat Pernyataan CTL (Constructive Total Lost)',
-          uploadTitle: 'Surat Pernyataan Constructive Total Loss (CTL)',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-        {
-          key: 'surat_pengalihan_hak',
-          title: 'Surat Pengalihan Hak (apabila kendaraan atas nama perusahaan)',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-      ];
-    }
+  if (documentsDetail.length > 0) {
+    documentsDetail.forEach((item, idx) => {
+      const clean = (item.name || "").trim();
+      if (!clean || clean.toLowerCase() === "tidak ada") return;
+      const opts = (item.options || [])
+        .map((o) => o.replace(/,\s*atau$/i, "").trim())
+        .filter(Boolean);
 
-    if (lower.includes('kehilangan total')) {
-      return [
-        {
-          key: 'ktp_tertanggung',
-          title: 'E-KTP Tertanggung',
-          inputType: 'camera',
-        },
-        { key: 'stnk', title: 'STNK', inputType: 'camera' },
-        {
-          key: 'sim_pengemudi',
-          title: 'SIM Pengemudi',
-          inputType: 'camera',
-        },
-        {
-          key: 'surat_kepolisian',
-          title: 'Surat dari Kepolisian Setempat',
-          inputType: 'camera',
-        },
-        {
-          key: 'surat_kaditrese_polda',
-          title: 'Surat Kaditrese Polda',
-          inputType: 'camera',
-        },
-        {
-          key: 'faktur_pembelian',
-          title: 'Faktur Pembelian',
-          inputType: 'camera',
-        },
-        {
-          key: 'sertifikat_kendaraan',
-          title: 'Sertifikat Kendaraan',
-          inputType: 'camera',
-        },
-        {
-          key: 'dokumen_kir',
-          title: 'Dokumen KIR (untuk kendaraan yang wajib KIR)',
-          inputType: 'camera',
-        },
-        {
-          key: 'buku_bpkb',
-          title: 'Buku BPKB',
-          uploadTitle: 'Buku BPKB (Informasi dalam buku harus terlihat jelas)',
-          inputType: 'camera',
-        },
-        {
-          key: 'surat_blokir_polda',
-          title: 'Surat Blokir Polda',
-          inputType: 'camera',
-        },
-        {
-          key: 'lkkb',
-          title: 'Laporan Kerugian Kendaraan Bermotor (LKKB)',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-        {
-          key: 'surat_subrogasi',
-          title: 'Surat Subrogasi',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-        {
-          key: 'surat_pengalihan_hak',
-          title: 'Surat Pengalihan Hak (apabila kendaraan atas nama perusahaan)',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-      ];
-    }
+      if (item.has_options && opts.length > 0) {
+        out.push({
+          key: slugKey(clean) || `doc_${idx}`,
+          title: clean,
+          isRadioGroup: true,
+          radioPrompt: "Pilih salah satu dokumen yang akan dilampirkan :",
+          radioOptions: opts,
+        });
+      } else {
+        out.push({
+          key: slugKey(clean) || `doc_${idx}`,
+          title: clean,
+          inputType: "camera",
+        });
+      }
+    });
+  } else {
+    documents.forEach((docName, idx) => {
+      const clean = (docName || "").trim();
+      if (!clean || clean.toLowerCase() === "tidak ada") return;
+      out.push({
+        key: slugKey(clean) || `doc_${idx}`,
+        title: clean,
+        inputType: "camera",
+      });
+    });
+  }
 
-    if (lower.includes('pihak ketiga')) {
-      return [
-        {
-          key: 'ktp_tertanggung',
-          title: 'E-KTP Tertanggung',
-          inputType: 'camera',
-        },
-        { key: 'stnk', title: 'STNK', inputType: 'camera' },
-        {
-          key: 'sim_pengemudi',
-          title: 'SIM Pengemudi',
-          inputType: 'camera',
-        },
-        {
-          key: 'nomor_rangka',
-          title: 'Nomor Rangka Kendaraan',
-          inputType: 'camera',
-        },
-        {
-          key: 'ktp_pihak_3',
-          title: 'E-KTP Pihak ke 3',
-          inputType: 'camera',
-        },
-        {
-          key: 'stnk_pihak_3',
-          title: 'STNK Pihak ke 3',
-          inputType: 'camera',
-        },
-        {
-          key: 'lkkb',
-          title: 'Laporan Kerugian Kendaraan Bermotor (LKKB)',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-        {
-          key: 'surat_musyawarah',
-          title: 'Surat Musyawarah',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-        {
-          key: 'surat_tuntutan_pihak_3',
-          title: 'Surat Pernyataan dan Tuntutan Pihak ke 3',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-      ];
-    }
+  forms.forEach((formName, idx) => {
+    const clean = (formName || "").trim();
+    if (!clean || clean.toLowerCase() === "tidak ada") return;
+    out.push({
+      key: `form_${slugKey(clean) || idx}`,
+      title: clean,
+      inputType: "file_upload",
+      templateLabel: "Unduh Formulir",
+    });
+  });
 
-    if (lower.includes('kehilangan sebagian pada kendaraan')) {
-      return [
-        {
-          key: 'ktp_tertanggung',
-          title: 'E-KTP Tertanggung',
-          inputType: 'camera',
-        },
-        { key: 'stnk', title: 'STNK', inputType: 'camera' },
-        {
-          key: 'sim_pengemudi',
-          title: 'SIM Pengemudi',
-          inputType: 'camera',
-        },
-        {
-          key: 'nomor_rangka',
-          title: 'Nomor Rangka Kendaraan',
-          inputType: 'camera',
-        },
-        {
-          key: 'surat_kepolisian',
-          title: 'Surat dari Kepolisian Setempat',
-          inputType: 'camera',
-        },
-        {
-          key: 'lkkb',
-          title: 'Laporan Kerugian Kendaraan Bermotor (LKKB)',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Formulir',
-        },
-      ];
-    }
+  return out;
+}
 
-    if (lower.includes('kerusakan sebagian pada kendaraan')) {
-      return [
-        {
-          key: 'ktp_tertanggung',
-          title: 'E-KTP Tertanggung',
-          inputType: 'camera',
-        },
-        { key: 'stnk', title: 'STNK', inputType: 'camera' },
-        {
-          key: 'sim_pengemudi',
-          title: 'SIM Pengemudi',
-          inputType: 'camera',
-        },
-        {
-          key: 'nomor_rangka',
-          title: 'Nomor Rangka Kendaraan',
-          inputType: 'camera',
-        },
-        {
-          key: 'lkkb',
-          title: 'Laporan Kerugian Kendaraan Bermotor (LKKB)',
-          inputType: 'file_upload',
-          templateLabel: 'Unduh Template LKKB',
-        },
-      ];
-    }
-
+function getFallbackDocsForBenefit(category: string): RequiredDocConfig[] {
+  if (category === "Asuransi Kendaraan") {
     return [
       {
-        key: 'ktp_tertanggung',
-        title: 'E-KTP Tertanggung',
-        inputType: 'camera',
+        key: "ktp_tertanggung",
+        title: "E-KTP Tertanggung",
+        inputType: "camera",
       },
+      { key: "stnk", title: "STNK", inputType: "camera" },
+      { key: "sim_pengemudi", title: "SIM Pengemudi", inputType: "camera" },
       {
-        key: 'sim_pengemudi',
-        title: 'SIM Pengemudi saat Kejadian',
-        inputType: 'camera',
-      },
-      {
-        key: 'stnk',
-        title: 'Foto / Salinan STNK Kendaraan',
-        inputType: 'camera',
-      },
-      {
-        key: 'foto_kerusakan',
-        title: 'Foto Kerusakan Kendaraan',
-        subtitle:
-          'Ambil foto bagian kendaraan yang mengalami kerusakan atau kehilangan dengan jelas.',
-        inputType: 'camera',
-      },
-      {
-        key: 'kronologis_kejadian',
-        title: 'Surat Kronologis Kejadian',
-        inputType: 'camera',
+        key: "lkkb",
+        title: "Laporan Kerugian Kendaraan Bermotor (LKKB)",
+        inputType: "file_upload",
+        templateLabel: "Unduh Formulir",
       },
     ];
   }
-
-  if (lower.includes('meninggal dunia')) {
-    const isNonAccident = lower.includes('bukan karena kecelakaan');
-    return [
-      { key: 'ktp_peserta', title: 'E-KTP Peserta', inputType: 'camera' },
-      {
-        key: 'kk_peserta',
-        title: 'Kartu Keluarga Peserta',
-        inputType: 'camera',
-      },
-      {
-        key: 'ktp_ahli_waris',
-        title: 'E-KTP Ahli Waris',
-        subtitle: 'Ahli Waris yang didaftarkan ketika pembelian asuransi',
-        inputType: 'camera',
-      },
-      {
-        key: 'surat_kematian_pilihan',
-        title: 'Surat Keterangan Meninggal Dunia',
-        isRadioGroup: true,
-        radioPrompt: 'Pilih salah satu dokumen yang akan dilampirkan :',
-        radioOptions: isNonAccident
-          ? [
-              'Surat Dokter/Resume Medis berisi diagnosa penyebab peserta meninggal dunia (asli/fotokopi legalisir)',
-              'Kronologis meninggal dunia dari Ahli Waris (asli), jika meninggal dunia bukan di Rumah Sakit / fasilitas kesehatan',
-            ]
-          : [
-              'Surat Dokter/Resume Medis berisi diagnosa penyebab peserta meninggal dunia (asli/fotokopi legalisir)',
-              'Kronologis meninggal dunia dari Ahli Waris (asli), jika meninggal dunia bukan di Rumah Sakit / fasilitas kesehatan',
-              'Surat Keterangan Kepolisian jika peserta meninggal karena kecelakaan lalu lintas (asli/fotokopi legalisir).',
-            ],
-      },
-      {
-        key: 'surat_instansi',
-        title:
-          'Surat Keterangan Meninggal Dunia dari Instansi yang Berwenang (asli/fotokopi legalisir)',
-        inputType: 'camera',
-      },
-    ];
-  }
-
-  if (lower.includes('cacat tetap')) {
-    return [
-      { key: 'ktp_peserta', title: 'E-KTP Peserta', inputType: 'camera' },
-      {
-        key: 'kk_peserta',
-        title: 'Kartu Keluarga Peserta',
-        inputType: 'camera',
-      },
-      {
-        key: 'surat_cacat_tetap',
-        title:
-          'Surat Keterangan Cacat Tetap Keseluruhan (Asli/Fotokopi Legalisir)',
-        subtitle:
-          'Dikeluarkan oleh Rumah Sakit/Dokter yang memiliki izin praktek di Indonesia sesuai ketentuan undang-undang yang berlaku, yang berisi informasi medis tentang cacat tetap yang diderita Peserta berikut tanggal terjadi musibah.',
-        inputType: 'camera',
-      },
-      {
-        key: 'surat_kronologis',
-        title:
-          'Surat Kronologis terjadinya kecelakaan dari Peserta atau Ahli Waris (Asli)',
-        inputType: 'camera',
-      },
-    ];
-  }
-
   return [
-    { key: 'ktp_peserta', title: 'E-KTP Peserta', inputType: 'camera' },
-    {
-      key: 'kk_peserta',
-      title: 'Kartu Keluarga Peserta',
-      inputType: 'camera',
-    },
-    {
-      key: 'rincian_biaya_medis',
-      title:
-        'Rincian Biaya Perawatan Medis yang dikeluarkan Puskesmas atau Rumah Sakit (Asli)',
-      inputType: 'camera',
-    },
+    { key: "ktp_peserta", title: "E-KTP Peserta", inputType: "camera" },
+    { key: "kk_peserta", title: "Kartu Keluarga Peserta", inputType: "camera" },
   ];
 }
 
 function generateDocPreviewSvg(label: string, isKtp = false): string {
-  const bg = isKtp ? '#D8EEFA' : '#F3F4F6';
-  const accent = isKtp ? '#1E6091' : '#374151';
+  const bg = isKtp ? "#D8EEFA" : "#F3F4F6";
+  const accent = isKtp ? "#1E6091" : "#374151";
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="520" height="320" viewBox="0 0 520 320">
     <rect width="520" height="320" rx="16" fill="${bg}"/>
     <rect x="22" y="22" width="476" height="276" rx="10" fill="#FFFFFF" fill-opacity="0.82" stroke="${accent}" stroke-width="2" stroke-dasharray="6 5"/>
@@ -539,41 +288,10 @@ function generateDocPreviewSvg(label: string, isKtp = false): string {
 }
 
 function generateLkkbPageSvg(pageNum: number): string {
-  const isPageOne = pageNum === 1;
-  const rowsSvg = isPageOne
-    ? `
-      <rect x="36" y="112" width="428" height="26" fill="#2E3B6E"/>
-      <text x="250" y="130" font-family="Arial, sans-serif" font-size="12" font-weight="bold" fill="#FFFFFF" text-anchor="middle">LAPORAN KERUGIAN KENDARAAN BERMOTOR (LKKB)</text>
-      <rect x="36" y="146" width="214" height="34" fill="#F9FAFB" stroke="#CBD5E1"/>
-      <rect x="250" y="146" width="214" height="34" fill="#FFFFFF" stroke="#CBD5E1"/>
-      <text x="44" y="167" font-family="Arial, sans-serif" font-size="10" fill="#1E293B">1. Nama &amp; Alamat Tertanggung</text>
-      <rect x="36" y="180" width="214" height="34" fill="#F9FAFB" stroke="#CBD5E1"/>
-      <rect x="250" y="180" width="214" height="34" fill="#FFFFFF" stroke="#CBD5E1"/>
-      <text x="44" y="201" font-family="Arial, sans-serif" font-size="10" fill="#1E293B">2. Merk, Tipe, Tahun &amp; No. Polisi</text>
-      <rect x="36" y="214" width="214" height="44" fill="#F9FAFB" stroke="#CBD5E1"/>
-      <rect x="250" y="214" width="214" height="44" fill="#FFFFFF" stroke="#CBD5E1"/>
-      <text x="44" y="235" font-family="Arial, sans-serif" font-size="10" fill="#1E293B">3. Tanggal, Jam, Lokasi &amp; Pengemudi</text>
-      <rect x="36" y="258" width="214" height="38" fill="#F9FAFB" stroke="#CBD5E1"/>
-      <rect x="250" y="258" width="214" height="38" fill="#FFFFFF" stroke="#CBD5E1"/>
-      <text x="44" y="280" font-family="Arial, sans-serif" font-size="10" fill="#1E293B">4. Keperluan &amp; Saksi Kejadian</text>
-    `
-    : `
-      <rect x="36" y="72" width="214" height="120" fill="#F9FAFB" stroke="#CBD5E1"/>
-      <rect x="250" y="72" width="214" height="120" fill="#FFFFFF" stroke="#CBD5E1"/>
-      <text x="44" y="94" font-family="Arial, sans-serif" font-size="10" fill="#1E293B">6. Kronologi &amp; Sketsa Kejadian</text>
-      <rect x="36" y="192" width="214" height="42" fill="#F9FAFB" stroke="#CBD5E1"/>
-      <rect x="250" y="192" width="214" height="42" fill="#FFFFFF" stroke="#CBD5E1"/>
-      <text x="44" y="215" font-family="Arial, sans-serif" font-size="10" fill="#1E293B">7. Tuntutan Pihak Ketiga</text>
-      <text x="36" y="264" font-family="Arial, sans-serif" font-size="9.5" fill="#334155">Pernyataan &amp; Persetujuan Pemrosesan Data Klaim ACA</text>
-      <text x="380" y="312" font-family="Arial, sans-serif" font-size="9.5" fill="#475569" text-anchor="middle">(Tanda tangan &amp; Nama Tertanggung)</text>
-    `;
-
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="500" height="350" viewBox="0 0 500 350">
     <rect width="500" height="350" rx="8" fill="#FFFFFF"/>
     <text x="36" y="42" font-family="Arial, sans-serif" font-size="15" font-weight="900" fill="#1D4ED8">ACA</text>
-    <text x="36" y="54" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#1E3A8A">ASURANSI</text>
     <text x="250" y="44" font-family="Arial, sans-serif" font-size="11" font-weight="bold" fill="#334155" text-anchor="middle">FORMULIR LKKB — HALAMAN ${pageNum}</text>
-    ${rowsSvg}
   </svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
@@ -581,44 +299,51 @@ function generateLkkbPageSvg(pageNum: number): string {
 function KlaimPolisContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const policyIdParam = searchParams.get('policyId');
+  const policyIdParam = searchParams.get("policyId");
 
-  const activePolicies = MOCK_POLICIES.filter((p) => p.status === 'Aktif');
-  const initialPolicy = policyIdParam
-    ? MOCK_POLICIES.find((p) => p.id === policyIdParam) || activePolicies[0]
-    : null;
-
-  const [claimList] = useState<ClaimListItem[]>(INITIAL_CLAIM_LIST);
-  const [activeTab, setActiveTab] = useState<ClaimTab>('diproses');
-  const [statusFilter, setStatusFilter] = useState<string>('Semua');
-  const [typeFilter, setTypeFilter] = useState<string>('Semua');
-
-  const [selectedPolicy, setSelectedPolicy] = useState<PolicyItem | null>(
-    initialPolicy
+  const [activePolicies, setActivePolicies] = useState<PolicyRecord[]>([]);
+  const [loadingPolicies, setLoadingPolicies] = useState(true);
+  const [selectedPolicy, setSelectedPolicy] = useState<PolicyRecord | null>(
+    null,
   );
+  const [claimList, setClaimList] = useState<ClaimListItem[]>([]);
+  const [dbDocsList, setDbDocsList] = useState<RequiredDocConfig[] | null>(
+    null,
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [uploadingDocKey, setUploadingDocKey] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<ClaimTab>("diproses");
+  const [statusFilter, setStatusFilter] = useState<string>("Semua");
+  const [typeFilter, setTypeFilter] = useState<string>("Semua");
+
   const [step, setStep] = useState<
-    | 'claim_list'
-    | 'select_policy'
-    | 'select_benefit'
-    | 'loss_info'
-    | 'required_docs'
-    | 'upload_docs'
-    | 'beneficiary'
-    | 'bank_account'
-  >(initialPolicy ? 'select_benefit' : 'claim_list');
+    | "claim_list"
+    | "select_policy"
+    | "select_benefit"
+    | "loss_info"
+    | "required_docs"
+    | "upload_docs"
+    | "beneficiary"
+    | "bank_account"
+  >(policyIdParam ? "select_benefit" : "claim_list");
 
-  const [selectedBenefit, setSelectedBenefit] = useState<string>('');
-
-  const [lossCause, setLossCause] = useState<string>('');
+  const [selectedBenefit, setSelectedBenefit] = useState<string>("");
+  const [lossCause, setLossCause] = useState<string>("");
   const [otherImpacts, setOtherImpacts] = useState<string[]>([]);
-  const [replacementMethod, setReplacementMethod] = useState<string>('');
+  const [replacementMethod, setReplacementMethod] = useState<string>("");
   const [showReplacementSheet, setShowReplacementSheet] = useState(false);
 
   const [selectedRadioOptions, setSelectedRadioOptions] = useState<
     Record<string, string>
   >({});
   const [uploadedDocs, setUploadedDocs] = useState<Record<string, string>>({});
-  const [lkkbFileNames, setLkkbFileNames] = useState<Record<string, string>>({});
+  const [uploadedDocKeys, setUploadedDocKeys] = useState<Record<string, string>>(
+    {},
+  );
+  const [lkkbFileNames, setLkkbFileNames] = useState<Record<string, string>>(
+    {},
+  );
   const [showLkkbSheet, setShowLkkbSheet] = useState<string | null>(null);
   const [agreed, setAgreed] = useState(false);
 
@@ -627,6 +352,7 @@ function KlaimPolisContent() {
     title: string;
   } | null>(null);
   const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
+  const [capturedFile, setCapturedFile] = useState<File | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   const [scanDocKey, setScanDocKey] = useState<string | null>(null);
@@ -638,73 +364,237 @@ function KlaimPolisContent() {
   const [showDocConfirmModal, setShowDocConfirmModal] = useState(false);
 
   const [recipientType, setRecipientType] = useState<
-    'Tertanggung' | 'Ahli Waris' | null
+    "Tertanggung" | "Ahli Waris" | null
   >(null);
-  const [useExistingHeir, setUseExistingHeir] = useState<'yes' | 'change' | null>(
-    null
-  );
-  const [customHeirName, setCustomHeirName] = useState('');
-  const [customHeirRelation, setCustomHeirRelation] = useState('');
+  const [useExistingHeir, setUseExistingHeir] = useState<
+    "yes" | "change" | null
+  >(null);
+  const [customHeirName, setCustomHeirName] = useState("");
+  const [customHeirRelation, setCustomHeirRelation] = useState("");
 
-  const [bankName, setBankName] = useState('');
-  const [accountNumber, setAccountNumber] = useState('');
+  const [bankName, setBankName] = useState("");
+  const [accountNumber, setAccountNumber] = useState("");
   const [bankModalState, setBankModalState] = useState<
-    'none' | 'confirm' | 'success'
-  >('none');
+    "none" | "confirm" | "success"
+  >("none");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const scanGalleryInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    let active = true;
+    const token = getParticipantToken();
+    if (!token || !API_BASE) {
+      setLoadingPolicies(false);
+      return;
+    }
+
+    setLoadingPolicies(true);
+    fetch(`${API_BASE}/api/v1/policies?tab=aktif`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        setActivePolicies(Array.isArray(payload?.data) ? payload.data : []);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingPolicies(false);
+      });
+
+    if (policyIdParam) {
+      fetch(
+        `${API_BASE}/api/v1/policies/${encodeURIComponent(policyIdParam)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        },
+      )
+        .then((res) => (res.ok ? res.json() : Promise.reject()))
+        .then((payload) => {
+          if (!active) return;
+          if (payload?.data) {
+            setSelectedPolicy(payload.data);
+            setStep("select_benefit");
+          }
+        })
+        .catch(() => {});
+    }
+
+    fetch(`${API_BASE}/api/v1/claims`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        setClaimList(Array.isArray(payload?.data) ? payload.data : []);
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [policyIdParam]);
+
+  useEffect(() => {
+    let active = true;
+    const token = getParticipantToken();
+    if (!token || !API_BASE || !selectedPolicy?.id || !selectedBenefit) {
+      setDbDocsList(null);
+      return;
+    }
+
+    const qs = new URLSearchParams({
+      benefit: selectedBenefit,
+      policyId: selectedPolicy.id,
+    });
+
+    fetch(`${API_BASE}/api/v1/claims/document-config?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        const detailRows: DbDocumentDetail[] = Array.isArray(
+          payload?.data?.documents_detail,
+        )
+          ? payload.data.documents_detail
+          : [];
+        const docs: string[] = Array.isArray(payload?.data?.documents)
+          ? payload.data.documents
+          : [];
+        const forms: string[] = Array.isArray(payload?.data?.forms)
+          ? payload.data.forms
+          : [];
+        const built = buildDocsFromDbConfig(detailRows, docs, forms);
+        setDbDocsList(built.length > 0 ? built : null);
+      })
+      .catch(() => {
+        if (active) setDbDocsList(null);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedPolicy?.id, selectedBenefit]);
+
+  const handleSelectPolicyWithDetail = async (pol: PolicyRecord) => {
+    setSelectedBenefit("");
+    setDbDocsList(null);
+    setLossCause("");
+    setOtherImpacts([]);
+    setReplacementMethod("");
+    setUploadedDocs({});
+    setUploadedDocKeys({});
+    setLkkbFileNames({});
+    setSelectedRadioOptions({});
+    setAgreed(false);
+    setSelectedPolicy(pol);
+    setStep("select_benefit");
+
+    const token = getParticipantToken();
+    if (!token || !API_BASE || !pol.id) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/policies/${encodeURIComponent(pol.id)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        },
+      );
+      if (res.ok) {
+        const payload = await res.json().catch(() => ({}));
+        if (payload?.data) setSelectedPolicy(payload.data);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const isTotalLossVehicle =
-    selectedPolicy?.category === 'Asuransi Kendaraan' &&
-    selectedBenefit === 'Kehilangan Total Kendaraan';
-
+    selectedPolicy?.category === "Asuransi Kendaraan" &&
+    selectedBenefit === "Kehilangan Total Kendaraan";
   const isTotalDamageVehicle =
-    selectedPolicy?.category === 'Asuransi Kendaraan' &&
-    selectedBenefit === 'Kerusakan Total Kendaraan';
-
+    selectedPolicy?.category === "Asuransi Kendaraan" &&
+    selectedBenefit === "Kerusakan Total Kendaraan";
   const isVehicleInspectionFlow =
-    selectedPolicy?.category === 'Asuransi Kendaraan' &&
+    selectedPolicy?.category === "Asuransi Kendaraan" &&
     !isTotalLossVehicle &&
-    (selectedBenefit === 'Kerusakan Sebagian pada Kendaraan' ||
+    (selectedBenefit === "Kerusakan Sebagian pada Kendaraan" ||
       selectedBenefit ===
-        'Kerusakan Sebagian Kendaraan dan Tuntutan dari Pihak ketiga' ||
-      selectedBenefit === 'Kehilangan Sebagian pada Kendaraan' ||
+        "Kerusakan Sebagian Kendaraan dan Tuntutan dari Pihak ketiga" ||
+      selectedBenefit === "Kehilangan Sebagian pada Kendaraan" ||
       isTotalDamageVehicle);
-
   const isVehicleLossInfoFlow =
-    selectedPolicy?.category === 'Asuransi Kendaraan' &&
+    selectedPolicy?.category === "Asuransi Kendaraan" &&
     (isTotalLossVehicle || isVehicleInspectionFlow);
 
   const openCamera = (key: string, title: string) => {
     setCameraTarget({ key, title });
     setCapturedPreview(null);
+    setCapturedFile(null);
   };
 
   const handleShutter = () => {
     if (!cameraTarget) return;
-    const isKtp = cameraTarget.key.includes('ktp');
-    setCapturedPreview(generateDocPreviewSvg(cameraTarget.title, isKtp));
+    setCapturedFile(null);
+    setCapturedPreview(
+      generateDocPreviewSvg(
+        cameraTarget.title,
+        cameraTarget.key.includes("ktp"),
+      ),
+    );
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setCapturedFile(file);
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setCapturedPreview(reader.result);
-      }
+      if (typeof reader.result === "string") setCapturedPreview(reader.result);
     };
     reader.readAsDataURL(file);
   };
 
-  const handleSaveCamera = () => {
+  const handleSaveCamera = async () => {
     if (!cameraTarget || !capturedPreview) return;
-    setUploadedDocs((prev) => ({ ...prev, [cameraTarget.key]: capturedPreview }));
+    const key = cameraTarget.key;
+    const title = cameraTarget.title;
+    const preview = capturedPreview;
+    const fileToUpload =
+      capturedFile || dataUrlToFile(preview, `${key}.jpg`);
+
+    setUploadedDocs((prev) => ({ ...prev, [key]: preview }));
     setCameraTarget(null);
     setCapturedPreview(null);
+    setCapturedFile(null);
+
+    setUploadingDocKey(key);
+    try {
+      const uploaded = await uploadParticipantClaimDocument({
+        file: fileToUpload,
+        fileName: fileToUpload.name || `${key}.jpg`,
+        label: title,
+        folder: "claims/documents",
+      });
+      if (uploaded?.object_key) {
+        setUploadedDocKeys((prev) => ({ ...prev, [key]: uploaded.object_key }));
+      }
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengunggah dokumen ke penyimpanan",
+      );
+    } finally {
+      setUploadingDocKey((cur) => (cur === key ? null : cur));
+    }
   };
 
   const openScanFormulir = (docKey: string) => {
@@ -715,8 +605,7 @@ function KlaimPolisContent() {
   };
 
   const handleScanShutter = () => {
-    const nextPageNum = scannedPages.length + 1;
-    const nextImg = generateLkkbPageSvg(nextPageNum);
+    const nextImg = generateLkkbPageSvg(scannedPages.length + 1);
     setScannedPages((prev) => {
       const updated = [...prev, nextImg];
       setActiveScanIndex(updated.length - 1);
@@ -729,7 +618,7 @@ function KlaimPolisContent() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
+      if (typeof reader.result === "string") {
         setScannedPages((prev) => {
           const updated = [...prev, reader.result as string];
           setActiveScanIndex(updated.length - 1);
@@ -753,60 +642,158 @@ function KlaimPolisContent() {
     });
   };
 
-  const handleSaveScannedPages = () => {
+  const handleSaveScannedPages = async () => {
     if (!scanDocKey || scannedPages.length === 0) return;
-    setUploadedDocs((prev) => ({ ...prev, [scanDocKey]: scannedPages[0] }));
+    const key = scanDocKey;
+    const firstPage = scannedPages[0];
+    setUploadedDocs((prev) => ({ ...prev, [key]: firstPage }));
     setLkkbFileNames((prev) => ({
       ...prev,
-      [scanDocKey]: `Formulir-${scannedPages.length}-Halaman.pdf`,
+      [key]: `Formulir-${scannedPages.length}-Halaman.pdf`,
     }));
     setScanDocKey(null);
     setScannedPages([]);
     setScanReviewMode(false);
+
+    setUploadingDocKey(key);
+    try {
+      const file = dataUrlToFile(firstPage, `formulir-${key}-hal-1.jpg`);
+      const uploaded = await uploadParticipantClaimDocument({
+        file,
+        fileName: file.name,
+        label: key,
+        folder: "claims/documents",
+      });
+      if (uploaded?.object_key) {
+        setUploadedDocKeys((prev) => ({ ...prev, [key]: uploaded.object_key }));
+      }
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengunggah hasil scan ke penyimpanan",
+      );
+    } finally {
+      setUploadingDocKey((cur) => (cur === key ? null : cur));
+    }
   };
 
   const toggleOtherImpact = (impact: string) => {
-    if (impact === 'Tidak Ada') {
+    if (impact === "Tidak Ada") {
       setOtherImpacts((prev) =>
-        prev.includes('Tidak Ada') ? [] : ['Tidak Ada']
+        prev.includes("Tidak Ada") ? [] : ["Tidak Ada"],
       );
       return;
     }
     setOtherImpacts((prev) => {
-      const withoutNone = prev.filter((item) => item !== 'Tidak Ada');
-      if (withoutNone.includes(impact)) {
-        return withoutNone.filter((item) => item !== impact);
-      }
-      return [...withoutNone, impact];
+      const withoutNone = prev.filter((item) => item !== "Tidak Ada");
+      return withoutNone.includes(impact)
+        ? withoutNone.filter((item) => item !== impact)
+        : [...withoutNone, impact];
     });
   };
 
   const handleDownloadTemplate = (labelText?: string) => {
-    const title = labelText || 'TEMPLATE FORMULIR KLAIM KENDARAAN ACA';
-    const content = `${title}\nSilakan lengkapi data, kronologi kejadian, tanda tangan, dan materai.`;
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const content = `${labelText || "TEMPLATE FORMULIR KLAIM ACA"}\nSilakan lengkapi dan tanda tangani.`;
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
+    const a = document.createElement("a");
     a.href = url;
-    a.download = 'Template-Formulir-ACA.txt';
+    a.download = "Template-Formulir-ACA.txt";
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  const handlePdfSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handlePdfSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !showLkkbSheet) return;
-    setLkkbFileNames((prev) => ({ ...prev, [showLkkbSheet]: file.name }));
+    const key = showLkkbSheet;
+    setLkkbFileNames((prev) => ({ ...prev, [key]: file.name }));
     setShowLkkbSheet(null);
+
+    setUploadingDocKey(key);
+    try {
+      const uploaded = await uploadParticipantClaimDocument({
+        file,
+        fileName: file.name,
+        label: key,
+        folder: "claims/documents",
+      });
+      if (uploaded?.object_key) {
+        setUploadedDocKeys((prev) => ({ ...prev, [key]: uploaded.object_key }));
+      }
+    } catch (err) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : "Gagal mengunggah PDF ke penyimpanan",
+      );
+    } finally {
+      setUploadingDocKey((cur) => (cur === key ? null : cur));
+    }
   };
 
-  /* ==========================================================================
-   * OVERLAY SCAN FORMULIR MULTI-HALAMAN
-   * ======================================================================== */
-  if (scanDocKey) {
-    const previewPage =
-      scannedPages[activeScanIndex] || generateLkkbPageSvg(1);
+  const insuredName = selectedPolicy?.insured?.name || "-";
+  const existingHeirName = selectedPolicy?.beneficiary?.full_name || "-";
+  const existingHeirRelation = selectedPolicy?.beneficiary?.relationship || "-";
 
+  const beneficiaryDisplayName =
+    recipientType === "Tertanggung"
+      ? insuredName
+      : useExistingHeir === "change"
+        ? customHeirName
+        : existingHeirName;
+
+  const beneficiaryRelation =
+    recipientType === "Ahli Waris"
+      ? useExistingHeir === "change"
+        ? customHeirRelation
+        : existingHeirRelation
+      : "";
+
+  const handleSubmitClaimToDb = async () => {
+    const token = getParticipantToken();
+    if (!token || !API_BASE || !selectedPolicy) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/claims`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          policy_id: selectedPolicy.id,
+          claim_type: selectedBenefit,
+          loss_cause: lossCause,
+          other_impacts: otherImpacts.join(", "),
+          replacement_method: replacementMethod,
+          metadata: {
+            recipient: {
+              type: recipientType,
+              name: beneficiaryDisplayName,
+              relationship: beneficiaryRelation,
+              bankAccount: `${bankName} - ${accountNumber}`,
+            },
+            form_files: lkkbFileNames,
+            radio_options: selectedRadioOptions,
+            documents: uploadedDocKeys,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data?.message || "Gagal mengirim pengajuan klaim");
+        return;
+      }
+      setBankModalState("success");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (scanDocKey) {
+    const previewPage = scannedPages[activeScanIndex] || generateLkkbPageSvg(1);
     return (
       <div className="fixed inset-0 bg-[#E5E5E5] z-50 flex flex-col justify-between">
         <header className="bg-[#0D0D0D] text-white px-4 h-15 flex items-center justify-between">
@@ -818,196 +805,100 @@ function KlaimPolisContent() {
                 setScannedPages([]);
                 setScanReviewMode(false);
               }}
-              aria-label="Tutup Scan Formulir"
-              className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+              className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
             >
               <X size={18} />
             </button>
             <h1 className="text-[16px] font-semibold">Scan Formulir</h1>
           </div>
-
           {!scanReviewMode && (
             <button
               type="button"
               onClick={() => setFlashEnabled((f) => !f)}
-              aria-label="Flash Kamera"
               className={`w-8 h-8 rounded-full flex items-center justify-center cursor-pointer ${
                 flashEnabled
-                  ? 'bg-[#F5A623] text-white'
-                  : 'bg-white/15 text-white hover:bg-white/25'
+                  ? "bg-[#F5A623] text-white"
+                  : "bg-white/15 text-white"
               }`}
             >
               <Zap size={16} />
             </button>
           )}
         </header>
-
-        <div className="flex-1 flex items-center justify-center p-4 overflow-hidden">
-          <div className="relative w-full max-w-md bg-white rounded-md shadow-lg overflow-hidden border border-gray-200">
+        <div className="flex-1 flex items-center justify-center p-4">
+          <div className="relative w-full max-w-md bg-white rounded-md shadow-lg overflow-hidden">
             <img
               src={previewPage}
               alt={`Halaman ${activeScanIndex + 1}`}
-              className="w-full h-auto object-contain select-none"
+              className="w-full h-auto object-contain"
             />
-
             {scanReviewMode && scannedPages.length > 0 && (
               <button
                 type="button"
                 onClick={() => handleDeleteScannedPage(activeScanIndex)}
-                aria-label="Hapus Halaman"
-                className="w-9 h-9 rounded-full bg-[#1C1C1C] hover:bg-black text-white flex items-center justify-center shadow-md cursor-pointer"
-                style={{ position: 'absolute', bottom: '12px', right: '12px' }}
+                className="w-9 h-9 rounded-full bg-[#1C1C1C] text-white flex items-center justify-center cursor-pointer"
+                style={{ position: "absolute", bottom: "12px", right: "12px" }}
               >
                 <Trash2 size={16} />
               </button>
             )}
           </div>
         </div>
-
         <div className="bg-[#0D0D0D] text-white px-5 pt-4 pb-8">
           {scanReviewMode ? (
-            <div className="max-w-md mx-auto space-y-5">
-              <div className="flex items-center gap-3 overflow-x-auto pb-1">
-                {scannedPages.map((imgSrc, idx) => {
-                  const isActive = idx === activeScanIndex;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setActiveScanIndex(idx)}
-                      className={`relative w-12 h-16 rounded-md overflow-hidden shrink-0 border-2 cursor-pointer ${
-                        isActive
-                          ? 'border-[#F5A623]'
-                          : 'border-transparent opacity-75'
-                      }`}
-                    >
-                      <img
-                        src={imgSrc}
-                        alt={`Thumb ${idx + 1}`}
-                        className="w-full h-full object-cover"
-                      />
-                      <span
-                        className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center ${
-                          isActive
-                            ? 'bg-[#F5A623] text-white'
-                            : 'bg-[#1C1C1C] text-white'
-                        }`}
-                        style={{
-                          position: 'absolute',
-                          bottom: '2px',
-                          left: '50%',
-                          transform: 'translateX(-50%)',
-                        }}
-                      >
-                        {idx + 1}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScannedPages([]);
-                    setActiveScanIndex(0);
-                    setScanReviewMode(false);
-                  }}
-                  className="h-[46px] rounded-xl border border-[#F5A623] text-[#F5A623] font-semibold text-[13.5px] hover:bg-white/5 transition cursor-pointer"
-                >
-                  Hapus Pemindaian
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveScannedPages}
-                  className="h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] transition cursor-pointer"
-                >
-                  Simpan
-                </button>
-              </div>
+            <div className="max-w-md mx-auto grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setScannedPages([]);
+                  setActiveScanIndex(0);
+                  setScanReviewMode(false);
+                }}
+                className="h-[46px] rounded-xl border border-[#F5A623] text-[#F5A623] font-semibold cursor-pointer"
+              >
+                Hapus Pemindaian
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveScannedPages}
+                className="h-[46px] rounded-xl bg-[#F5A623] text-white font-semibold cursor-pointer"
+              >
+                Simpan
+              </button>
             </div>
           ) : (
-            <div className="max-w-md mx-auto">
-              <div className="relative flex items-center justify-center h-16">
-                <button
-                  type="button"
-                  onClick={() => scanGalleryInputRef.current?.click()}
-                  aria-label="Pilih dari Galeri"
-                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
-                  style={{ position: 'absolute', left: '12px' }}
-                >
-                  <ImagePlus size={18} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleScanShutter}
-                  aria-label="Scan Halaman"
-                  className="w-16 h-16 rounded-full border-2 border-white p-1 flex items-center justify-center hover:scale-105 active:scale-95 transition cursor-pointer"
-                >
-                  <span className="w-full h-full rounded-full bg-white block" />
-                </button>
-
-                <input
-                  ref={scanGalleryInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleScanGalleryPick}
-                  className="hidden"
-                />
-              </div>
-
+            <div className="max-w-md mx-auto flex items-center justify-center relative h-16">
+              <button
+                type="button"
+                onClick={() => scanGalleryInputRef.current?.click()}
+                className="w-10 h-10 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
+                style={{ position: "absolute", left: "12px" }}
+              >
+                <ImagePlus size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={handleScanShutter}
+                className="w-16 h-16 rounded-full border-2 border-white p-1 flex items-center justify-center cursor-pointer"
+              >
+                <span className="w-full h-full rounded-full bg-white block" />
+              </button>
+              <input
+                ref={scanGalleryInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleScanGalleryPick}
+                className="hidden"
+              />
               {scannedPages.length > 0 && (
-                <div className="flex items-center justify-between gap-3 pt-4 mt-2">
-                  <div className="flex items-center gap-2.5 overflow-x-auto">
-                    {scannedPages.map((imgSrc, idx) => {
-                      const isActive = idx === activeScanIndex;
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => setActiveScanIndex(idx)}
-                          className={`relative w-12 h-16 rounded-md overflow-hidden shrink-0 border-2 cursor-pointer ${
-                            isActive
-                              ? 'border-[#F5A623]'
-                              : 'border-transparent opacity-80'
-                          }`}
-                        >
-                          <img
-                            src={imgSrc}
-                            alt={`Halaman ${idx + 1}`}
-                            className="w-full h-full object-cover"
-                          />
-                          <span
-                            className={`w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center ${
-                              isActive
-                                ? 'bg-[#F5A623] text-white'
-                                : 'bg-[#1C1C1C] text-white'
-                            }`}
-                            style={{
-                              position: 'absolute',
-                              bottom: '2px',
-                              left: '50%',
-                              transform: 'translateX(-50%)',
-                            }}
-                          >
-                            {idx + 1}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setScanReviewMode(true)}
-                    aria-label="Tinjau Hasil Scan"
-                    className="w-10 h-14 rounded-full bg-[#F5A623] hover:bg-[#e59819] text-white flex items-center justify-center shrink-0 transition cursor-pointer"
-                  >
-                    <ArrowRight size={18} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setScanReviewMode(true)}
+                  className="w-10 h-14 rounded-full bg-[#F5A623] text-white flex items-center justify-center cursor-pointer"
+                  style={{ position: "absolute", right: "12px" }}
+                >
+                  <ArrowRight size={18} />
+                </button>
               )}
             </div>
           )}
@@ -1016,16 +907,8 @@ function KlaimPolisContent() {
     );
   }
 
-  /* ==========================================================================
-   * OVERLAY KAMERA FOTO DOKUMEN STANDAR
-   * ======================================================================== */
   if (cameraTarget) {
-    const isKtp = cameraTarget.key.includes('ktp');
-    const headerTitle = isKtp ? 'Foto E-KTP' : 'Ambil Foto Dokumen';
-    const helperText = isKtp
-      ? 'Pastikan E-KTP berada pada area terang dan terlihat jelas'
-      : 'Pastikan dokumen berada pada area terang dan terlihat jelas';
-
+    const isKtp = cameraTarget.key.includes("ktp");
     return (
       <div className="fixed inset-0 bg-[#6E6E6E] z-50 flex flex-col justify-between text-white">
         <header className="bg-[#0D0D0D] px-4 h-15 flex items-center gap-3">
@@ -1034,33 +917,31 @@ function KlaimPolisContent() {
             onClick={() => {
               setCameraTarget(null);
               setCapturedPreview(null);
+              setCapturedFile(null);
             }}
-            className="w-8 h-8 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+            className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
           >
             <ArrowLeft size={18} />
           </button>
-          <h1 className="text-[16px] font-semibold">{headerTitle}</h1>
+          <h1 className="text-[16px] font-semibold">
+            {isKtp ? "Foto E-KTP" : "Ambil Foto Dokumen"}
+          </h1>
         </header>
-
         <div className="flex-1 flex items-center justify-center px-5">
           {capturedPreview ? (
-            <div className="w-full max-w-md rounded-2xl overflow-hidden bg-white shadow-xl">
-              <img
-                src={capturedPreview}
-                alt={cameraTarget.title}
-                className="w-full h-56 object-cover"
-              />
-            </div>
+            <img
+              src={capturedPreview}
+              alt={cameraTarget.title}
+              className="w-full max-w-md h-56 object-cover rounded-2xl bg-white"
+            />
           ) : (
-            <div className="w-full max-w-md h-56 rounded-2xl border-2 border-white/90 bg-white/10 backdrop-blur-[1px] flex flex-col items-center justify-center p-4 text-center">
+            <div className="w-full max-w-md h-56 rounded-2xl border-2 border-white/90 bg-white/10 flex flex-col items-center justify-center p-4 text-center">
               <Camera size={36} className="text-white/80 mb-2" />
-              <p className="text-[12.5px] text-white/90 font-medium px-4">
-                {cameraTarget.title}
-              </p>
+              <p className="text-[12.5px]">{cameraTarget.title}</p>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="mt-3 inline-flex items-center gap-1.5 bg-black/45 hover:bg-black/65 text-white text-[11px] px-3 py-1.5 rounded-full cursor-pointer transition"
+                className="mt-3 inline-flex items-center gap-1.5 bg-black/45 text-white text-[11px] px-3 py-1.5 rounded-full cursor-pointer"
               >
                 <ImagePlus size={13} />
                 <span>Pilih dari Galeri</span>
@@ -1075,35 +956,33 @@ function KlaimPolisContent() {
             </div>
           )}
         </div>
-
         <div className="bg-[#0D0D0D] px-6 pt-5 pb-9">
           {capturedPreview ? (
             <div className="max-w-md mx-auto flex items-center justify-between px-4">
               <button
                 type="button"
-                onClick={() => setCapturedPreview(null)}
-                className="text-[15px] font-medium text-white hover:opacity-80 cursor-pointer"
+                onClick={() => {
+                  setCapturedPreview(null);
+                  setCapturedFile(null);
+                }}
+                className="text-[15px] cursor-pointer"
               >
                 Ambil Ulang
               </button>
               <button
                 type="button"
                 onClick={handleSaveCamera}
-                className="text-[15px] font-semibold text-white hover:opacity-80 cursor-pointer"
+                className="text-[15px] font-semibold cursor-pointer"
               >
                 Simpan
               </button>
             </div>
           ) : (
-            <div className="max-w-md mx-auto flex flex-col items-center text-center">
-              <p className="text-[12.5px] text-white/90 max-w-[260px] leading-relaxed mb-6">
-                {helperText}
-              </p>
+            <div className="flex justify-center">
               <button
                 type="button"
                 onClick={handleShutter}
-                aria-label="Ambil Foto"
-                className="w-16 h-16 rounded-full border-2 border-white p-1 flex items-center justify-center hover:scale-105 active:scale-95 transition cursor-pointer"
+                className="w-16 h-16 rounded-full border-2 border-white p-1 flex items-center justify-center cursor-pointer"
               >
                 <span className="w-full h-full rounded-full bg-white block" />
               </button>
@@ -1114,16 +993,13 @@ function KlaimPolisContent() {
     );
   }
 
-  /* ==========================================================================
-   * TAMPILAN AWAL /KLAIM: KLAIM POLIS (DIPROSES / SELESAI / BATAL)
-   * ======================================================================== */
-  if (step === 'claim_list') {
+  if (step === "claim_list") {
     const filteredClaims = claimList.filter((item) => {
       const matchTab = item.tab === activeTab;
       const matchStatus =
-        statusFilter === 'Semua' || item.claimStatus === statusFilter;
+        statusFilter === "Semua" || item.claimStatus === statusFilter;
       const matchType =
-        typeFilter === 'Semua' || item.categoryLabel === typeFilter;
+        typeFilter === "Semua" || item.categoryLabel === typeFilter;
       return matchTab && matchStatus && matchType;
     });
 
@@ -1133,7 +1009,7 @@ function KlaimPolisContent() {
           className="relative overflow-hidden text-white px-4 md:px-6 h-24 flex items-center"
           style={{
             background:
-              'linear-gradient(90deg, #8B0D5B 0%, #B81462 55%, #D31B6C 100%)',
+              "linear-gradient(90deg, #8B0D5B 0%, #B81462 55%, #D31B6C 100%)",
           }}
         >
           <div className="max-w-3xl w-full mx-auto flex items-center justify-between">
@@ -1145,7 +1021,7 @@ function KlaimPolisContent() {
                 type="button"
                 onClick={() => {
                   setSelectedPolicy(null);
-                  setStep('select_policy');
+                  setStep("select_policy");
                 }}
                 className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold bg-white/20 hover:bg-white/30 px-2.5 py-0.5 rounded-lg transition cursor-pointer"
               >
@@ -1153,135 +1029,101 @@ function KlaimPolisContent() {
                 <span>Ajukan Klaim</span>
               </button>
             </div>
-
-            <div className="relative w-16 h-16 flex items-center justify-center shrink-0">
-              <div className="w-12 h-14 bg-white/95 rounded-lg shadow-sm rotate-12 flex flex-col justify-center px-2 gap-1.5">
-                <span className="h-1 w-full bg-[#E91E63]/70 rounded-full" />
-                <span className="h-1 w-3/4 bg-[#E91E63]/70 rounded-full" />
-                <span className="h-1 w-4/5 bg-[#E91E63]/70 rounded-full" />
-              </div>
-              <span
-                className="w-7 h-7 rounded-full bg-[#F5A623] text-white flex items-center justify-center shadow-sm"
-                style={{ position: 'absolute', bottom: '2px', right: '2px' }}
-              >
-                <Check size={15} strokeWidth={3} />
-              </span>
-            </div>
           </div>
         </div>
 
         <div className="bg-white border-b border-gray-200">
           <div className="max-w-3xl mx-auto grid grid-cols-3 text-[13px] font-semibold">
-            {(
-              [
-                { key: 'diproses', label: 'Diproses' },
-                { key: 'selesai', label: 'Selesai' },
-                { key: 'batal', label: 'Batal' },
-              ] as const
-            ).map((tab) => {
-              const isActive = activeTab === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setActiveTab(tab.key)}
-                  className={`py-3.5 text-center border-b-2 transition cursor-pointer ${
-                    isActive
-                      ? 'border-[#D81B60] text-[#D81B60]'
-                      : 'border-transparent text-gray-500 hover:text-gray-800'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
+            {(["diproses", "selesai", "batal"] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => setActiveTab(tab)}
+                className={`py-3.5 text-center border-b-2 transition cursor-pointer ${
+                  activeTab === tab
+                    ? "border-[#D81B60] text-[#D81B60]"
+                    : "border-transparent text-gray-500"
+                }`}
+              >
+                {tab === "diproses"
+                  ? "Diproses"
+                  : tab === "selesai"
+                    ? "Selesai"
+                    : "Batal"}
+              </button>
+            ))}
           </div>
         </div>
 
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-3.5 space-y-3">
           <div className="grid grid-cols-2 gap-3">
-            <div className="relative bg-white rounded-xl border border-gray-200 px-3.5 h-10 flex items-center justify-between">
-              <select
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                aria-label="Filter Status"
-                className="w-full appearance-none bg-transparent text-[12.5px] font-medium text-gray-800 pr-5 focus:outline-none cursor-pointer"
-              >
-                <option value="Semua">Status</option>
-                <option value="Pengajuan Klaim">Pengajuan Klaim</option>
-                <option value="Revisi Dokumen">Revisi Dokumen</option>
-                <option value="SPK Terbit">SPK Terbit</option>
-                <option value="SKHP Terbit">SKHP Terbit</option>
-                <option value="Sedang Diperbaiki">Sedang Diperbaiki</option>
-                <option value="Proses Pembayaran">Proses Pembayaran</option>
-              </select>
-              <ChevronDown
-                size={16}
-                className="text-gray-700 pointer-events-none shrink-0"
-              />
-            </div>
+            <FilterDropdown
+              value={statusFilter}
+              onChange={setStatusFilter}
+              ariaLabel="Filter Status"
+              options={[
+                { value: "Semua", label: "Status" },
+                { value: "Pengajuan Klaim", label: "Pengajuan Klaim" },
+                { value: "Revisi Dokumen", label: "Revisi Dokumen" },
+                { value: "SPK Terbit", label: "SPK Terbit" },
+                { value: "SKHP Terbit", label: "SKHP Terbit" },
+                { value: "Sedang Diperbaiki", label: "Sedang Diperbaiki" },
+                { value: "Proses Pembayaran", label: "Proses Pembayaran" },
+              ]}
+            />
 
-            <div className="relative bg-white rounded-xl border border-gray-200 px-3.5 h-10 flex items-center justify-between">
-              <select
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value)}
-                aria-label="Filter Tipe Asuransi"
-                className="w-full appearance-none bg-transparent text-[12.5px] font-medium text-gray-800 pr-5 focus:outline-none cursor-pointer"
-              >
-                <option value="Semua">Semua Asuransi</option>
-                <option value="Asuransi Kendaraan">Asuransi Kendaraan</option>
-                <option value="Asuransi Perjalanan">Asuransi Perjalanan</option>
-                <option value="Asuransi Kecelakaan">Asuransi Kecelakaan</option>
-              </select>
-              <ChevronDown
-                size={16}
-                className="text-gray-700 pointer-events-none shrink-0"
-              />
-            </div>
+            <FilterDropdown
+              value={typeFilter}
+              onChange={setTypeFilter}
+              ariaLabel="Filter Tipe Asuransi"
+              options={[
+                { value: "Semua", label: "Semua Asuransi" },
+                { value: "Asuransi Kendaraan", label: "Asuransi Kendaraan" },
+                { value: "Asuransi Perjalanan", label: "Asuransi Perjalanan" },
+                { value: "Asuransi Kecelakaan", label: "Asuransi Kecelakaan" },
+              ]}
+            />
           </div>
 
           {filteredClaims.length === 0 ? (
-            <div className="py-16 flex flex-col items-center justify-center text-center space-y-3">
-              <div className="w-12 h-14 rounded-lg bg-[#E0E0E0] flex flex-col justify-center px-2.5 gap-1.5">
-                <span className="h-1 w-full bg-[#BDBDBD] rounded-full" />
-                <span className="h-1 w-4/5 bg-[#BDBDBD] rounded-full" />
-                <span className="h-1 w-3/5 bg-[#BDBDBD] rounded-full" />
-              </div>
-              <p className="text-[13px] font-medium text-gray-400">
-                Tidak ada klaim
-              </p>
+            <div className="py-16 text-center text-[13px] font-medium text-gray-400">
+              Tidak ada klaim
             </div>
           ) : (
             filteredClaims.map((claim) => (
               <button
                 key={claim.id}
                 type="button"
-                onClick={() => router.push('/klaim/status')}
+                onClick={() => router.push("/klaim/status")}
                 className="w-full bg-white hover:bg-gray-50/70 rounded-2xl p-4 shadow-2xs border border-gray-100 text-left transition cursor-pointer"
               >
                 <span className="inline-block bg-[#FFF6E5] text-[#F5A623] text-[10.5px] font-semibold px-2.5 py-1 rounded-md mb-2.5">
                   {claim.categoryLabel}
                 </span>
-
                 <div className="flex items-center gap-3.5 pb-3 border-b border-gray-100">
                   <div className="w-14 h-11 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
-                    <img
-                      src={claim.providerLogo}
-                      alt={claim.provider}
-                      className="max-h-8 max-w-full object-contain"
-                    />
+                    {claim.providerLogo ? (
+                      <img
+                        src={claim.providerLogo}
+                        alt={claim.provider}
+                        className="max-h-8 object-contain"
+                      />
+                    ) : (
+                      <span className="text-[10.5px] font-extrabold text-[#0284C7]">
+                        AS
+                      </span>
+                    )}
                   </div>
                   <div>
                     <h2 className="text-[14.5px] font-bold text-gray-900">
                       {claim.productName}
                     </h2>
                     <p className="text-[12px] text-gray-700 mt-0.5">
-                      Periode Perlindungan :{' '}
+                      Periode Perlindungan :{" "}
                       <span className="font-bold">{claim.period}</span>
                     </p>
                   </div>
                 </div>
-
                 <div className="pt-3 flex items-end justify-between gap-4">
                   <div>
                     <span className="block text-[11px] text-gray-400">
@@ -1291,7 +1133,6 @@ function KlaimPolisContent() {
                       {claim.claimStatus}
                     </span>
                   </div>
-
                   <div className="text-right">
                     <span className="block text-[11px] text-gray-400">
                       Tanggal Pengajuan
@@ -1309,100 +1150,114 @@ function KlaimPolisContent() {
     );
   }
 
-  /* ==========================================================================
-   * STEP 0: PILIH POLIS AKTIF
-   * ======================================================================== */
-  if (step === 'select_policy' || !selectedPolicy) {
+  if (step === "select_policy" || !selectedPolicy) {
     return (
       <div className="min-h-[calc(100dvh-64px)] bg-[#F7F7F7] flex flex-col pb-6">
         <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
           <div className="max-w-3xl mx-auto px-4 md:px-6 h-13 flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setStep('claim_list')}
-              className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
+              onClick={() => setStep("claim_list")}
+              className="p-1 -ml-1 text-gray-900 cursor-pointer"
             >
               <ArrowLeft size={20} />
             </button>
             <h1 className="text-[16px] font-bold text-gray-900">Klaim Polis</h1>
           </div>
         </header>
-
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-3.5 space-y-2.5">
           <h2 className="text-[14px] font-bold text-gray-900 mb-1">
             Pilih Polis Aktif yang Ingin Diklaim
           </h2>
-
-          {activePolicies.map((pol) => (
-            <button
-              key={pol.id}
-              type="button"
-              onClick={() => {
-                setSelectedPolicy(pol);
-                setSelectedBenefit('');
-                setLossCause('');
-                setOtherImpacts([]);
-                setReplacementMethod('');
-                setUploadedDocs({});
-                setLkkbFileNames({});
-                setSelectedRadioOptions({});
-                setAgreed(false);
-                setStep('select_benefit');
-              }}
-              className="w-full bg-white hover:bg-gray-50 rounded-2xl p-3.5 shadow-2xs border border-gray-100 flex items-center justify-between gap-3 text-left transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-12 h-10 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
-                  <img
-                    src={pol.providerLogo}
-                    alt={pol.provider}
-                    className="max-h-7 max-w-full object-contain"
-                  />
+          {loadingPolicies ? (
+            <div className="h-20 rounded-2xl bg-white animate-pulse" />
+          ) : activePolicies.length === 0 ? (
+            <div className="bg-white rounded-2xl p-6 text-center text-[13px] text-gray-500">
+              Belum ada polis aktif.
+            </div>
+          ) : (
+            activePolicies.map((pol) => (
+              <button
+                key={pol.id}
+                type="button"
+                onClick={() => handleSelectPolicyWithDetail(pol)}
+                className="w-full bg-white hover:bg-gray-50 rounded-2xl p-3.5 border border-gray-100 flex items-center justify-between gap-3 text-left cursor-pointer"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-12 h-10 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
+                    {pol.providerLogo ? (
+                      <img
+                        src={pol.providerLogo}
+                        alt={pol.provider}
+                        className="max-h-7 object-contain"
+                      />
+                    ) : (
+                      <span className="text-[10.5px] font-extrabold text-[#0284C7]">
+                        AS
+                      </span>
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-[#2E7D32]">
+                      {pol.status} • {pol.category}
+                    </p>
+                    <h3 className="text-[14px] font-bold text-gray-900 truncate">
+                      {pol.productName}
+                    </h3>
+                    <p className="text-[11.5px] text-gray-500">
+                      Premi {formatRupiah(pol.price)} • Berlaku s.d.{" "}
+                      {pol.validUntil}
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <p className="text-[11px] font-semibold text-[#2E7D32]">
-                    {pol.status} • {pol.category}
-                  </p>
-                  <h3 className="text-[14px] font-bold text-gray-900 truncate mt-0.5">
-                    {pol.productName}
-                  </h3>
-                  <p className="text-[11.5px] text-gray-500 mt-0.5">
-                    Premi {formatRupiah(pol.price)} • Berlaku s.d.{' '}
-                    {pol.validUntil}
-                  </p>
-                </div>
-              </div>
-              <ChevronRight size={18} className="text-gray-600 shrink-0" />
-            </button>
-          ))}
+                <ChevronRight size={18} className="text-gray-600 shrink-0" />
+              </button>
+            ))
+          )}
         </div>
       </div>
     );
   }
 
-  const isVehicleClaim = selectedPolicy.category === 'Asuransi Kendaraan';
+  const isVehicleClaim = selectedPolicy.category === "Asuransi Kendaraan";
+  const dbBenefits = (selectedPolicy.benefits || [])
+    .map((b) => (b.risk || "").trim())
+    .filter(Boolean);
   const benefitOptions =
-    BENEFITS_BY_CATEGORY[selectedPolicy.category] ||
-    BENEFITS_BY_CATEGORY['Asuransi Kecelakaan'];
-  const warningNote = isVehicleClaim
-    ? 'Pengajuan Klaim harus sudah dilaporkan maksimal dalam waktu 5×24 jam setelah terjadinya kerugian.'
-    : 'Pengajuan Klaim harus dilaporkan maksimal dalam waktu 30 (tiga puluh) hari kalender setelah tanggal terjadinya musibah';
+    dbBenefits.length > 0
+      ? dbBenefits
+      : BENEFITS_BY_CATEGORY[selectedPolicy.category] || [];
 
-  /* ==========================================================================
-   * STEP 1: PILIH JENIS KLAIM
-   * ======================================================================== */
-  if (step === 'select_benefit') {
+  const warningNote = isVehicleClaim
+    ? "Pengajuan Klaim harus sudah dilaporkan maksimal dalam waktu 5×24 jam setelah terjadinya kerugian."
+    : "Pengajuan Klaim harus dilaporkan maksimal dalam waktu 30 (tiga puluh) hari kalender setelah tanggal terjadinya musibah";
+
+  if (step === "select_benefit") {
+    const isPolicyClaimLocked = Boolean(
+      selectedPolicy?.claimEligibility?.hasCompletedFinal ||
+        selectedPolicy?.claimEligibility?.canClaim === false
+    );
+    const isMedicalBenefitBlocked = (benefitLabel: string) => {
+      if (!selectedPolicy?.claimEligibility?.medicalBlocked) return false;
+      const lower = benefitLabel.toLowerCase();
+      return (
+        lower.includes("biaya perawatan") ||
+        lower.includes("pengobatan") ||
+        lower.includes("perawatan medis")
+      );
+    };
+
     return (
-      <div className="min-h-[calc(100dvh-64px)] bg-[#F7F7F7] flex flex-col justify-between">
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between pb-32">
         <div>
-          <header className="bg-white border-b border-gray-100">
+          <header className="bg-white border-b border-gray-100 sticky top-0 z-20">
             <div className="max-w-3xl mx-auto px-4 md:px-6 h-13 flex items-center gap-3">
               <button
                 type="button"
                 onClick={() =>
-                  policyIdParam ? router.back() : setStep('select_policy')
+                  policyIdParam ? router.back() : setStep("select_policy")
                 }
-                className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
+                className="p-1 -ml-1 text-gray-900 cursor-pointer"
               >
                 <ArrowLeft size={20} />
               </button>
@@ -1413,48 +1268,72 @@ function KlaimPolisContent() {
           </header>
 
           <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4">
+            {isPolicyClaimLocked && (
+              <div className="mb-4 rounded-2xl bg-[#FFF5F5] border border-[#FECACA] px-4 py-3.5 text-[12.5px] text-[#991B1B] space-y-1">
+                <p className="font-bold">Polis Sudah Tidak Dapat Diklaim</p>
+                <p className="leading-relaxed">
+                  {selectedPolicy?.claimEligibility?.blockedReason ||
+                    "Klaim manfaat final pada polis ini telah selesai sehingga pengajuan klaim baru tidak diperbolehkan."}
+                </p>
+              </div>
+            )}
+
             <h2 className="text-[14px] font-medium text-gray-900 mb-3">
               {isVehicleClaim
-                ? 'Pilih jenis kerugian yang dialami kendaraan Anda'
-                : 'Klaim mana yang ingin Anda ajukan ?'}
+                ? "Pilih jenis kerugian yang dialami kendaraan Anda"
+                : "Klaim mana yang ingin Anda ajukan ?"}
             </h2>
 
             <div className="space-y-2.5">
               {benefitOptions.map((benefit) => {
                 const isSelected = selectedBenefit === benefit;
-
+                const isOptionDisabled =
+                  isPolicyClaimLocked || isMedicalBenefitBlocked(benefit);
                 return (
                   <button
                     key={benefit}
                     type="button"
+                    disabled={isOptionDisabled}
                     onClick={() => {
+                      if (isOptionDisabled) return;
                       setSelectedBenefit(benefit);
-                      setLossCause('');
+                      setDbDocsList(null);
+                      setLossCause("");
                       setOtherImpacts([]);
-                      setReplacementMethod('');
+                      setReplacementMethod("");
                       setUploadedDocs({});
+                      setUploadedDocKeys({});
                       setLkkbFileNames({});
                       setSelectedRadioOptions({});
                       setAgreed(false);
                     }}
-                    className={`w-full bg-white rounded-2xl px-4 py-3.5 text-left flex items-center gap-3 transition cursor-pointer ${
-                      isSelected
-                        ? 'border border-[#F5A623] shadow-2xs'
-                        : 'border border-gray-100 hover:border-gray-200 shadow-2xs'
+                    className={`w-full rounded-2xl px-4 py-3.5 text-left flex items-center gap-3 transition ${
+                      isOptionDisabled
+                        ? "bg-gray-100 border border-gray-200 text-gray-400 cursor-not-allowed opacity-75"
+                        : isSelected
+                        ? "bg-white border border-[#F5A623] shadow-2xs cursor-pointer"
+                        : "bg-white border border-gray-100 shadow-2xs cursor-pointer"
                     }`}
                   >
                     <span
-                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                        isSelected ? 'border-[#F5A623]' : 'border-gray-300'
-                      }`}
+                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${isSelected && !isOptionDisabled ? "border-[#F5A623]" : "border-gray-300"}`}
                     >
-                      {isSelected && (
+                      {isSelected && !isOptionDisabled && (
                         <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623]" />
                       )}
                     </span>
-                    <span className="text-[12.5px] font-medium text-gray-900 leading-snug">
-                      {benefit}
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <span
+                        className={`block text-[12.5px] font-medium leading-snug ${isOptionDisabled ? "text-gray-500" : "text-gray-900"}`}
+                      >
+                        {benefit}
+                      </span>
+                      {!isPolicyClaimLocked && isMedicalBenefitBlocked(benefit) && (
+                        <span className="block text-[11px] text-[#B45309] mt-0.5">
+                          Sudah pernah diklaim (aturan maksimal 1x klaim per polis)
+                        </span>
+                      )}
+                    </div>
                   </button>
                 );
               })}
@@ -1462,7 +1341,7 @@ function KlaimPolisContent() {
           </div>
         </div>
 
-        <div className="bg-white border-t border-gray-100 px-4 md:px-6 py-4 mt-4">
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 px-4 md:px-6 py-4 z-30">
           <div className="max-w-3xl mx-auto space-y-3.5">
             <div className="flex items-start gap-2.5">
               <span className="w-4.5 h-4.5 rounded-full bg-[#B71C1C] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">
@@ -1472,17 +1351,16 @@ function KlaimPolisContent() {
                 {warningNote}
               </p>
             </div>
-
             <button
               type="button"
               disabled={!selectedBenefit}
               onClick={() =>
-                setStep(isVehicleLossInfoFlow ? 'loss_info' : 'required_docs')
+                setStep(isVehicleLossInfoFlow ? "loss_info" : "required_docs")
               }
               className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white transition cursor-pointer ${
                 selectedBenefit
-                  ? 'bg-[#F5A623] hover:bg-[#e59819]'
-                  : 'bg-[#D6D6D6] cursor-not-allowed'
+                  ? "bg-[#F5A623] hover:bg-[#e59819]"
+                  : "bg-[#D6D6D6] cursor-not-allowed"
               }`}
             >
               Lanjutkan Klaim
@@ -1493,21 +1371,17 @@ function KlaimPolisContent() {
     );
   }
 
-  /* ==========================================================================
-   * STEP 1B: INFORMASI KERUGIAN & PILIH METODE PENGGANTIAN
-   * ======================================================================== */
-  if (step === 'loss_info') {
-    const canChooseMethod = lossCause !== '' && otherImpacts.length > 0;
-
+  if (step === "loss_info") {
+    const canChooseMethod = lossCause !== "" && otherImpacts.length > 0;
     return (
-      <div className="min-h-[calc(100dvh-64px)] bg-[#F7F7F7] flex flex-col justify-between">
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between pb-32">
         <div>
           <header className="bg-white border-b border-gray-100">
             <div className="max-w-3xl mx-auto px-4 md:px-6 h-13 flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setStep('select_benefit')}
-                className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
+                onClick={() => setStep("select_benefit")}
+                className="p-1 -ml-1 text-gray-900 cursor-pointer"
               >
                 <ArrowLeft size={20} />
               </button>
@@ -1518,46 +1392,35 @@ function KlaimPolisContent() {
           </header>
 
           <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4 space-y-3.5">
-            <h2 className="text-[14px] font-medium text-gray-900">
-              Lengkapi informasi berikut
-            </h2>
-
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
+            <div className="bg-white rounded-2xl p-4 border border-gray-100">
               <h3 className="text-[13.5px] font-bold text-gray-900 mb-3">
                 Penyebab Utama Kerugian<span className="text-[#D32F2F]">*</span>
               </h3>
-
               <div className="space-y-3">
-                {LOSS_CAUSES.map((cause) => {
-                  const isSelected = lossCause === cause;
-                  return (
-                    <button
-                      key={cause}
-                      type="button"
-                      onClick={() => setLossCause(cause)}
-                      className="w-full flex items-center gap-3 text-left cursor-pointer"
+                {LOSS_CAUSES.map((cause) => (
+                  <button
+                    key={cause}
+                    type="button"
+                    onClick={() => setLossCause(cause)}
+                    className="w-full flex items-center gap-3 text-left cursor-pointer"
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${lossCause === cause ? "border-[#F5A623]" : "border-gray-300"}`}
                     >
-                      <span
-                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                          isSelected ? 'border-[#F5A623]' : 'border-gray-300'
-                        }`}
-                      >
-                        {isSelected && (
-                          <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623]" />
-                        )}
-                      </span>
-                      <span className="text-[13px] text-gray-900">{cause}</span>
-                    </button>
-                  );
-                })}
+                      {lossCause === cause && (
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623]" />
+                      )}
+                    </span>
+                    <span className="text-[13px] text-gray-900">{cause}</span>
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
+            <div className="bg-white rounded-2xl p-4 border border-gray-100">
               <h3 className="text-[13.5px] font-bold text-gray-900 mb-3">
                 Dampak Kerugian Lainnya<span className="text-[#D32F2F]">*</span>
               </h3>
-
               <div className="space-y-3">
                 {OTHER_IMPACTS.map((impact) => {
                   const isChecked = otherImpacts.includes(impact);
@@ -1569,15 +1432,13 @@ function KlaimPolisContent() {
                       className="w-full flex items-center gap-3 text-left cursor-pointer"
                     >
                       <span
-                        className={`w-5 h-5 rounded flex items-center justify-center border transition shrink-0 ${
-                          isChecked
-                            ? 'bg-[#F5A623] border-[#F5A623] text-white'
-                            : 'bg-white border-gray-300'
-                        }`}
+                        className={`w-5 h-5 rounded flex items-center justify-center border ${isChecked ? "bg-[#F5A623] border-[#F5A623] text-white" : "bg-white border-gray-300"}`}
                       >
                         {isChecked && <Check size={13} strokeWidth={3} />}
                       </span>
-                      <span className="text-[13px] text-gray-900">{impact}</span>
+                      <span className="text-[13px] text-gray-900">
+                        {impact}
+                      </span>
                     </button>
                   );
                 })}
@@ -1586,26 +1447,13 @@ function KlaimPolisContent() {
           </div>
         </div>
 
-        <div className="bg-white border-t border-gray-100 px-4 md:px-6 py-4 mt-4">
-          <div className="max-w-3xl mx-auto space-y-3.5">
-            <div className="flex items-start gap-2.5">
-              <span className="w-4.5 h-4.5 rounded-full bg-[#B71C1C] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                i
-              </span>
-              <p className="text-[11.5px] text-gray-800 leading-snug">
-                {warningNote}
-              </p>
-            </div>
-
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 px-4 md:px-6 py-4 z-30">
+          <div className="max-w-3xl mx-auto">
             <button
               type="button"
               disabled={!canChooseMethod}
               onClick={() => setShowReplacementSheet(true)}
-              className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white transition cursor-pointer ${
-                canChooseMethod
-                  ? 'bg-[#F5A623] hover:bg-[#e59819]'
-                  : 'bg-[#D6D6D6] cursor-not-allowed'
-              }`}
+              className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white ${canChooseMethod ? "bg-[#F5A623] cursor-pointer" : "bg-[#D6D6D6] cursor-not-allowed"}`}
             >
               Pilih Metode Penggantian
             </button>
@@ -1615,7 +1463,6 @@ function KlaimPolisContent() {
         {showReplacementSheet && (
           <div className="fixed inset-0 bg-black/55 z-50 flex items-end md:items-center justify-center">
             <div className="w-full max-w-md bg-white rounded-t-3xl md:rounded-2xl p-5">
-              <div className="w-9 h-1 bg-gray-200 rounded-full mx-auto mb-3" />
               <div className="flex items-center justify-between mb-4">
                 <h3 className="text-[15.5px] font-bold text-gray-900">
                   Pilih Metode Penggantian
@@ -1623,49 +1470,41 @@ function KlaimPolisContent() {
                 <button
                   type="button"
                   onClick={() => setShowReplacementSheet(false)}
-                  className="p-1 text-gray-800 cursor-pointer"
+                  className="p-1 cursor-pointer"
                 >
                   <X size={20} />
                 </button>
               </div>
-
               <div className="space-y-2.5">
-                {REPLACEMENT_METHODS.map((m) => {
-                  const isSelected = replacementMethod === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        setReplacementMethod(m.id);
-                        setShowReplacementSheet(false);
-                        setStep('required_docs');
-                      }}
-                      className={`w-full rounded-2xl p-3.5 text-left flex items-center justify-between gap-3 transition cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#FFF9EE] border border-[#F5A623]'
-                          : 'bg-white hover:bg-gray-50 border border-gray-200'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="w-10 h-10 rounded-xl bg-[#FFF4E0] text-[#F5A623] flex items-center justify-center shrink-0">
-                          {m.icon === 'wrench' && <Wrench size={18} />}
-                          {m.icon === 'receipt' && <Receipt size={18} />}
-                          {m.icon === 'total' && <ClipboardCheck size={18} />}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-[13.5px] font-bold text-gray-900">
-                            {m.title}
-                          </p>
-                          <p className="text-[11.5px] text-gray-500 mt-0.5 truncate">
-                            {m.subtitle}
-                          </p>
-                        </div>
+                {REPLACEMENT_METHODS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setReplacementMethod(m.id);
+                      setShowReplacementSheet(false);
+                      setStep("required_docs");
+                    }}
+                    className="w-full rounded-2xl p-3.5 text-left flex items-center justify-between gap-3 bg-white hover:bg-gray-50 border border-gray-200 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="w-10 h-10 rounded-xl bg-[#FFF4E0] text-[#F5A623] flex items-center justify-center">
+                        {m.icon === "wrench" && <Wrench size={18} />}
+                        {m.icon === "receipt" && <Receipt size={18} />}
+                        {m.icon === "total" && <ClipboardCheck size={18} />}
+                      </span>
+                      <div>
+                        <p className="text-[13.5px] font-bold text-gray-900">
+                          {m.title}
+                        </p>
+                        <p className="text-[11.5px] text-gray-500">
+                          {m.subtitle}
+                        </p>
                       </div>
-                      <ChevronRight size={18} className="text-gray-700 shrink-0" />
-                    </button>
-                  );
-                })}
+                    </div>
+                    <ChevronRight size={18} />
+                  </button>
+                ))}
               </div>
             </div>
           </div>
@@ -1674,39 +1513,28 @@ function KlaimPolisContent() {
     );
   }
 
-  const requiredDocsList = getRequiredDocsForBenefit(
-    selectedPolicy.category,
-    selectedBenefit
-  );
+  const requiredDocsList =
+    dbDocsList && dbDocsList.length > 0
+      ? dbDocsList
+      : getFallbackDocsForBenefit(selectedPolicy.category);
   const formDocsList = requiredDocsList.filter(
-    (d) => d.inputType === 'file_upload'
+    (d) => d.inputType === "file_upload",
   );
 
-  /* ==========================================================================
-   * STEP 2: DOKUMEN PENGAJUAN KLAIM
-   * ======================================================================== */
-  if (step === 'required_docs') {
-    const defaultCause =
-      selectedBenefit === 'Kehilangan Sebagian pada Kendaraan' ||
-      isTotalLossVehicle
-        ? 'Pencurian'
-        : 'Kecelakaan';
-    const defaultReplacement =
-      isTotalLossVehicle || isTotalDamageVehicle
-        ? 'Penggantian Total'
-        : 'Perbaikan Kendaraan';
-
+  if (step === "required_docs") {
     return (
-      <div className="min-h-[calc(100dvh-64px)] bg-[#F7F7F7] flex flex-col justify-between">
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between pb-32">
         <div>
           <header className="bg-white border-b border-gray-100">
             <div className="max-w-3xl mx-auto px-4 md:px-6 h-13 flex items-center gap-3">
               <button
                 type="button"
                 onClick={() =>
-                  setStep(isVehicleLossInfoFlow ? 'loss_info' : 'select_benefit')
+                  setStep(
+                    isVehicleLossInfoFlow ? "loss_info" : "select_benefit",
+                  )
                 }
-                className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
+                className="p-1 -ml-1 text-gray-900 cursor-pointer"
               >
                 <ArrowLeft size={20} />
               </button>
@@ -1719,63 +1547,25 @@ function KlaimPolisContent() {
           <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-3.5 space-y-3">
             <div className="bg-white rounded-2xl p-3.5 shadow-2xs border border-gray-100 flex items-center gap-3">
               <div className="w-12 h-10 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
-                <img
-                  src={selectedPolicy.providerLogo}
-                  alt={selectedPolicy.provider}
-                  className="max-h-7 max-w-full object-contain"
-                />
+                {selectedPolicy.providerLogo ? (
+                  <img
+                    src={selectedPolicy.providerLogo}
+                    alt={selectedPolicy.provider}
+                    className="max-h-7 object-contain"
+                  />
+                ) : (
+                  <span className="text-[10.5px] font-extrabold text-[#0284C7]">
+                    AS
+                  </span>
+                )}
               </div>
               <div>
                 <p className="text-[11px] text-gray-400">Jenis Klaim</p>
-                <p className="text-[12.5px] font-semibold text-gray-900 leading-snug">
+                <p className="text-[12.5px] font-semibold text-gray-900">
                   {selectedBenefit}
                 </p>
               </div>
             </div>
-
-            {isVehicleLossInfoFlow && (
-              <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-2.5">
-                <div>
-                  <p className="text-[11px] text-gray-400">
-                    Penyebab Utama Kerugian
-                  </p>
-                  <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                    {lossCause || defaultCause}
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-[11px] text-gray-400">
-                    Dampak Kerugian Lainnya
-                  </p>
-                  {otherImpacts.length > 0 ? (
-                    <div className="mt-0.5 space-y-0.5">
-                      {otherImpacts.map((imp) => (
-                        <p
-                          key={imp}
-                          className="text-[13px] font-semibold text-gray-900"
-                        >
-                          {imp}
-                        </p>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                      Tidak Ada
-                    </p>
-                  )}
-                </div>
-
-                <div>
-                  <p className="text-[11px] text-gray-400">
-                    Metode Penggantian
-                  </p>
-                  <p className="text-[13px] font-semibold text-gray-900 mt-0.5">
-                    {replacementMethod || defaultReplacement}
-                  </p>
-                </div>
-              </div>
-            )}
 
             <p className="text-[12px] text-gray-800 leading-snug">
               Untuk melanjutkan proses klaim Anda harus mengunggah
@@ -1786,10 +1576,9 @@ function KlaimPolisContent() {
               <h2 className="text-[13px] font-bold text-gray-900 mb-1.5">
                 Dokumen Wajib
               </h2>
-
               <ol className="list-decimal pl-5 space-y-1.5 text-[12px] text-gray-800 leading-snug">
                 {requiredDocsList
-                  .filter((d) => d.inputType !== 'file_upload')
+                  .filter((d) => d.inputType !== "file_upload")
                   .map((doc) => (
                     <li key={doc.key}>
                       {doc.isRadioGroup ? (
@@ -1800,19 +1589,14 @@ function KlaimPolisContent() {
                               <li key={opt}>
                                 {opt}
                                 {idx < (doc.radioOptions?.length || 0) - 1
-                                  ? ', atau'
-                                  : ''}
+                                  ? ", atau"
+                                  : ""}
                               </li>
                             ))}
                           </ul>
                         </>
                       ) : (
-                        <span>
-                          {doc.title}
-                          {doc.subtitle && doc.key === 'ktp_ahli_waris'
-                            ? ` (${doc.subtitle.toLowerCase()})`
-                            : ''}
-                        </span>
+                        <span>{doc.title}</span>
                       )}
                     </li>
                   ))}
@@ -1822,26 +1606,24 @@ function KlaimPolisContent() {
             {formDocsList.length > 0 && (
               <div className="pt-1 space-y-3">
                 <h2 className="text-[13px] font-bold text-gray-900">
-                  Formulir{' '}
-                  <span className="font-normal text-gray-600">
-                    (Unduh dan isi formulir sebelum diunggah kembali)
-                  </span>
+                  Formulir
                 </h2>
-
                 {formDocsList.map((formDoc) => (
-                  <div key={formDoc.key}>
-                    <div className="flex items-center gap-2 mb-2 text-[12.5px] text-gray-800">
-                      <FileText size={16} className="text-gray-600 shrink-0" />
-                      <span>{formDoc.title}</span>
-                    </div>
-
+                  <div
+                    key={formDoc.key}
+                    className="flex items-center justify-between gap-2"
+                  >
+                    <span className="text-[12.5px] text-gray-800 flex items-center gap-2">
+                      <FileText size={15} className="text-gray-600 shrink-0" />
+                      {formDoc.title}
+                    </span>
                     <button
                       type="button"
                       onClick={() => handleDownloadTemplate(formDoc.title)}
-                      className="h-[38px] px-4 rounded-lg bg-white hover:bg-[#FFF9F0] border border-[#F5A623] text-[#F5A623] font-semibold text-[12.5px] inline-flex items-center gap-2 transition cursor-pointer"
+                      className="h-[36px] px-3.5 rounded-lg bg-white border border-[#F5A623] text-[#F5A623] font-semibold text-[12px] inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <span>{formDoc.templateLabel || 'Unduh Formulir'}</span>
-                      <Download size={15} />
+                      <span>{formDoc.templateLabel || "Unduh Formulir"}</span>
+                      <Download size={14} />
                     </button>
                   </div>
                 ))}
@@ -1850,7 +1632,7 @@ function KlaimPolisContent() {
           </div>
         </div>
 
-        <div className="bg-white border-t border-gray-100 px-4 md:px-6 py-4 mt-4">
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 px-4 md:px-6 py-4 z-30">
           <div className="max-w-3xl mx-auto space-y-3.5">
             <div className="flex items-start gap-2.5">
               <span className="w-4.5 h-4.5 rounded-full bg-[#B71C1C] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">
@@ -1860,11 +1642,10 @@ function KlaimPolisContent() {
                 {warningNote}
               </p>
             </div>
-
             <button
               type="button"
-              onClick={() => setStep('upload_docs')}
-              className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
+              onClick={() => setStep("upload_docs")}
+              className="w-full h-[46px] rounded-xl bg-[#F5A623] text-white font-semibold text-[14px] cursor-pointer"
             >
               Mulai Unggah Dokumen
             </button>
@@ -1874,39 +1655,25 @@ function KlaimPolisContent() {
     );
   }
 
-  /* ==========================================================================
-   * STEP 3: UNGGAH DOKUMEN
-   * ======================================================================== */
-  if (step === 'upload_docs') {
+  if (step === "upload_docs") {
     const isAllDocsUploaded = requiredDocsList.every((doc) => {
-      if (doc.inputType === 'file_upload') {
+      if (doc.inputType === "file_upload")
         return Boolean(lkkbFileNames[doc.key] || uploadedDocs[doc.key]);
-      }
-      if (doc.isRadioGroup) {
+      if (doc.isRadioGroup)
         return Boolean(selectedRadioOptions[doc.key] && uploadedDocs[doc.key]);
-      }
       return Boolean(uploadedDocs[doc.key]);
     });
-
-    const isFormComplete = isAllDocsUploaded && agreed;
-
-    const handleNextAfterUpload = () => {
-      if (isVehicleInspectionFlow) {
-        router.push(`/asuransi/kendaraan/veh-001/beli/inspeksi?mode=klaim`);
-      } else {
-        setShowDocConfirmModal(true);
-      }
-    };
+    const isFormComplete = isAllDocsUploaded && agreed && !uploadingDocKey;
 
     return (
-      <div className="min-h-[calc(100dvh-64px)] bg-[#F7F7F7] flex flex-col justify-between pb-8">
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between pb-28">
         <div>
           <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
             <div className="max-w-3xl mx-auto px-4 md:px-6 h-13 flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setStep('required_docs')}
-                className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
+                onClick={() => setStep("required_docs")}
+                className="p-1 -ml-1 text-gray-900 cursor-pointer"
               >
                 <ArrowLeft size={20} />
               </button>
@@ -1917,64 +1684,39 @@ function KlaimPolisContent() {
           </header>
 
           <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-3.5 space-y-3">
-            <div className="bg-white rounded-2xl p-3.5 shadow-2xs border border-gray-100 flex items-center gap-3">
-              <div className="w-12 h-10 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
-                <img
-                  src={selectedPolicy.providerLogo}
-                  alt={selectedPolicy.provider}
-                  className="max-h-7 max-w-full object-contain"
-                />
-              </div>
-              <div>
-                <p className="text-[11px] text-gray-400">Jenis Klaim</p>
-                <p className="text-[12.5px] font-semibold text-gray-900 leading-snug mt-0.5">
-                  {selectedBenefit}
-                </p>
-              </div>
-            </div>
-
-            <p className="text-[12.5px] text-gray-800">
-              Mohon lengkapi dokumen-dokumen berikut ini;
-            </p>
-
             {requiredDocsList.map((doc) => {
               const cardTitle = doc.uploadTitle || doc.title;
-
-              if (doc.inputType === 'file_upload') {
-                const fileName = lkkbFileNames[doc.key];
-                const scannedImg = uploadedDocs[doc.key];
-                const isUploaded = Boolean(fileName || scannedImg);
-
+              if (doc.inputType === "file_upload") {
+                const isUploaded = Boolean(
+                  lkkbFileNames[doc.key] || uploadedDocs[doc.key],
+                );
                 return (
                   <div
                     key={doc.key}
-                    className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100"
+                    className="bg-white rounded-2xl p-4 border border-gray-100"
                   >
-                    <h3 className="text-[13.5px] font-semibold text-gray-900 mb-3 leading-snug">
+                    <h3 className="text-[13.5px] font-semibold text-gray-900 mb-3">
                       {cardTitle}
                     </h3>
-
                     {isUploaded ? (
-                      <div className="w-full h-[50px] rounded-xl bg-[#E8F5E9] border border-[#A5D6A7] px-4 flex items-center justify-between">
-                        <span className="text-[12.5px] font-medium text-[#2E7D32] truncate pr-2">
-                          File Terunggah
+                      <div className="w-full h-[50px] rounded-xl bg-[#E8F5E9] border border-[#A5D6A7] px-4 flex items-center justify-between text-[#2E7D32] text-[12.5px] font-medium">
+                        <span>
+                          {uploadingDocKey === doc.key
+                            ? "Mengunggah ke penyimpanan..."
+                            : "File Terunggah"}
                         </span>
-                        <span className="w-6 h-6 rounded-full bg-[#2E7D32] text-white flex items-center justify-center shrink-0">
-                          <Check size={14} strokeWidth={2.8} />
-                        </span>
+                        <Check size={16} />
                       </div>
                     ) : (
                       <button
                         type="button"
                         onClick={() => setShowLkkbSheet(doc.key)}
-                        className="w-full h-[50px] rounded-xl bg-[#FFF6E5] hover:bg-[#ffefd1] border border-[#F5A623]/40 px-4 flex items-center justify-between transition cursor-pointer"
+                        className="w-full h-[50px] rounded-xl bg-[#FFF6E5] border border-[#F5A623]/40 px-4 flex items-center justify-between text-[#F5A623] cursor-pointer"
                       >
-                        <span className="text-[12.5px] font-medium text-[#F5A623]">
+                        <span className="text-[12.5px] font-medium">
                           Unggah File
                         </span>
-                        <span className="w-8 h-8 rounded-full bg-[#FCE9C5] text-[#F5A623] flex items-center justify-center">
-                          <CloudUpload size={16} />
-                        </span>
+                        <CloudUpload size={16} />
                       </button>
                     )}
                   </div>
@@ -1982,116 +1724,66 @@ function KlaimPolisContent() {
               }
 
               if (doc.isRadioGroup) {
-                const selectedOpt = selectedRadioOptions[doc.key] || '';
+                const selectedOpt = selectedRadioOptions[doc.key] || "";
                 const preview = uploadedDocs[doc.key];
-
                 return (
                   <div
                     key={doc.key}
-                    className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100"
+                    className="bg-white rounded-2xl p-4 border border-gray-100 space-y-2.5"
                   >
                     <h3 className="text-[13.5px] font-semibold text-gray-900">
                       {cardTitle}
                     </h3>
-                    <p className="text-[11.5px] text-gray-400 mt-0.5 mb-3">
-                      {doc.radioPrompt}
-                    </p>
-
-                    <div className="space-y-2.5">
-                      {doc.radioOptions?.map((opt) => {
-                        const isSelected = selectedOpt === opt;
-
-                        return (
-                          <div
-                            key={opt}
-                            onClick={() => {
-                              if (selectedOpt !== opt) {
-                                setSelectedRadioOptions((prev) => ({
-                                  ...prev,
-                                  [doc.key]: opt,
-                                }));
-                                setUploadedDocs((prev) => {
-                                  const next = { ...prev };
-                                  delete next[doc.key];
-                                  return next;
-                                });
-                              }
-                            }}
-                            className={`w-full rounded-xl p-3 text-left transition cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#FFF6E5] border border-[#F5A623]'
-                                : 'bg-[#F8F8F8] hover:bg-gray-100 border border-transparent'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3">
-                              <span
-                                className={`w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                                  isSelected
-                                    ? 'border-[#F5A623]'
-                                    : 'border-gray-300'
-                                }`}
-                              >
-                                {isSelected && (
-                                  <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623]" />
-                                )}
-                              </span>
-                              <span className="text-[12px] text-gray-800 leading-snug">
-                                {opt}
-                              </span>
+                    {doc.radioOptions?.map((opt) => {
+                      const isSelected = selectedOpt === opt;
+                      return (
+                        <div
+                          key={opt}
+                          onClick={() =>
+                            setSelectedRadioOptions((prev) => ({
+                              ...prev,
+                              [doc.key]: opt,
+                            }))
+                          }
+                          className={`rounded-xl p-3 cursor-pointer ${isSelected ? "bg-[#FFF6E5] border border-[#F5A623]" : "bg-[#F8F8F8]"}`}
+                        >
+                          <p className="text-[12px] text-gray-800">{opt}</p>
+                          {isSelected && (
+                            <div
+                              className="mt-2.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {preview ? (
+                                <div className="space-y-1">
+                                  <img
+                                    src={preview}
+                                    alt={opt}
+                                    onClick={() => setLightboxImage(preview)}
+                                    className="w-28 h-20 object-cover rounded-xl cursor-pointer"
+                                  />
+                                  {uploadingDocKey === doc.key && (
+                                    <p className="text-[11px] text-[#F5A623]">
+                                      Mengunggah ke MinIO...
+                                    </p>
+                                  )}
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openCamera(doc.key, opt)}
+                                  className="w-full h-[44px] rounded-xl bg-white border border-[#F5A623]/50 px-3.5 flex items-center justify-between text-[#F5A623] cursor-pointer"
+                                >
+                                  <span className="text-[12px]">
+                                    Ambil Gambar
+                                  </span>
+                                  <Camera size={15} />
+                                </button>
+                              )}
                             </div>
-
-                            {isSelected && (
-                              <div
-                                className="mt-3 pl-8"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                {preview ? (
-                                  <div className="relative inline-block">
-                                    <img
-                                      src={preview}
-                                      alt={opt}
-                                      onClick={() => setLightboxImage(preview)}
-                                      className="w-28 h-20 object-cover rounded-xl border border-gray-200 cursor-pointer"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setUploadedDocs((prev) => {
-                                          const next = { ...prev };
-                                          delete next[doc.key];
-                                          return next;
-                                        })
-                                      }
-                                      className="w-5 h-5 rounded-full bg-[#FCEBF3] text-[#D81B60] flex items-center justify-center shadow-2xs cursor-pointer"
-                                      style={{
-                                        position: 'absolute',
-                                        top: '-6px',
-                                        right: '-6px',
-                                      }}
-                                    >
-                                      <X size={11} strokeWidth={2.5} />
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => openCamera(doc.key, opt)}
-                                    className="w-full h-[46px] rounded-xl bg-white hover:bg-gray-50 border border-[#F5A623]/50 px-3.5 flex items-center justify-between transition cursor-pointer"
-                                  >
-                                    <span className="text-[12px] font-medium text-[#F5A623]">
-                                      Ambil Gambar
-                                    </span>
-                                    <span className="w-7 h-7 rounded-full bg-[#FCE9C5] text-[#F5A623] flex items-center justify-center">
-                                      <Camera size={15} />
-                                    </span>
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               }
@@ -2100,228 +1792,199 @@ function KlaimPolisContent() {
                 <CompactDocUploadCard
                   key={doc.key}
                   title={cardTitle}
-                  subtitle={doc.subtitle}
+                  subtitle={
+                    uploadingDocKey === doc.key
+                      ? "Mengunggah ke MinIO..."
+                      : doc.subtitle
+                  }
                   preview={uploadedDocs[doc.key]}
                   onUploadClick={() => openCamera(doc.key, cardTitle)}
                   onPreviewClick={() =>
                     uploadedDocs[doc.key] &&
                     setLightboxImage(uploadedDocs[doc.key])
                   }
-                  onRemoveClick={() =>
+                  onRemoveClick={() => {
                     setUploadedDocs((prev) => {
                       const next = { ...prev };
                       delete next[doc.key];
                       return next;
-                    })
-                  }
+                    });
+                    setUploadedDocKeys((prev) => {
+                      const next = { ...prev };
+                      delete next[doc.key];
+                      return next;
+                    });
+                  }}
                 />
               );
             })}
 
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-              <label
-                onClick={() => setAgreed((prev) => !prev)}
-                className="flex items-start gap-3 cursor-pointer select-none"
+            <label
+              onClick={() => setAgreed((p) => !p)}
+              className="bg-white rounded-2xl p-4 border border-gray-100 flex items-start gap-3 cursor-pointer"
+            >
+              <span
+                className={`w-5 h-5 mt-0.5 rounded flex items-center justify-center border ${agreed ? "bg-[#F5A623] border-[#F5A623] text-white" : "border-gray-300"}`}
               >
-                <span
-                  className={`w-5 h-5 mt-0.5 rounded flex items-center justify-center border transition shrink-0 ${
-                    agreed
-                      ? 'bg-[#F5A623] border-[#F5A623] text-white'
-                      : 'bg-white border-gray-300'
-                  }`}
-                >
-                  {agreed && <Check size={13} strokeWidth={3} />}
-                </span>
-                <span className="text-[12px] text-gray-800 leading-relaxed">
-                  Saya menyatakan bahwa seluruh data dan dokumen yang saya unggah
-                  adalah benar, lengkap, dan sesuai dengan kondisi sebenarnya.
-                  Saya bertanggung jawab penuh atas keabsahan informasi tersebut.
-                </span>
-              </label>
-            </div>
+                {agreed && <Check size={13} strokeWidth={3} />}
+              </span>
+              <span className="text-[12px] text-gray-800 leading-relaxed">
+                Saya menyatakan bahwa seluruh data dan dokumen yang saya unggah
+                adalah benar, lengkap, dan sesuai dengan kondisi sebenarnya.
+              </span>
+            </label>
           </div>
         </div>
 
-        <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-5">
-          <button
-            type="button"
-            disabled={!isFormComplete}
-            onClick={handleNextAfterUpload}
-            className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white transition cursor-pointer ${
-              isFormComplete
-                ? 'bg-[#F5A623] hover:bg-[#e59819]'
-                : 'bg-[#D6D6D6] cursor-not-allowed'
-            }`}
-          >
-            {isVehicleInspectionFlow
-              ? 'Lanjut Inspeksi Kendaraan'
-              : 'Lanjutkan'}
-          </button>
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 px-4 md:px-6 py-4 z-30">
+          <div className="max-w-3xl mx-auto">
+            <button
+              type="button"
+              disabled={!isFormComplete}
+              onClick={() =>
+                isVehicleInspectionFlow
+                  ? router.push(
+                      `/asuransi/kendaraan/veh-001/beli/inspeksi?mode=klaim`,
+                    )
+                  : setShowDocConfirmModal(true)
+              }
+              className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white ${isFormComplete ? "bg-[#F5A623] cursor-pointer" : "bg-[#D6D6D6] cursor-not-allowed"}`}
+            >
+              {isVehicleInspectionFlow
+                ? "Lanjut Inspeksi Kendaraan"
+                : "Lanjutkan"}
+            </button>
+          </div>
         </div>
 
-        {/* Bottom Sheet Unggah Formulir */}
         {showLkkbSheet && (
           <div className="fixed inset-0 bg-black/55 z-50 flex items-end md:items-center justify-center">
-            <div className="w-full max-w-md bg-white rounded-t-3xl md:rounded-2xl p-5">
-              <div className="w-9 h-1 bg-gray-200 rounded-full mx-auto mb-3" />
-              <div className="flex items-start justify-between gap-3 mb-4">
-                <div>
-                  <h3 className="text-[15.5px] font-bold text-gray-900">
-                    Unggah Formulir LKKB
-                  </h3>
-                  <p className="text-[12px] text-gray-500 mt-0.5">
-                    Pastikan formulir sudah ditandatangani dan dibubuhi materai
-                  </p>
-                </div>
+            <div className="w-full max-w-md bg-white rounded-t-3xl md:rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-[15.5px] font-bold text-gray-900">
+                  Unggah Formulir
+                </h3>
                 <button
                   type="button"
                   onClick={() => setShowLkkbSheet(null)}
-                  className="p-1 text-gray-800 cursor-pointer"
+                  className="p-1 cursor-pointer"
                 >
                   <X size={20} />
                 </button>
               </div>
-
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetKey = showLkkbSheet;
-                    setShowLkkbSheet(null);
-                    openScanFormulir(targetKey);
-                  }}
-                  className="w-full rounded-2xl p-3.5 text-left flex items-center justify-between gap-3 bg-white hover:bg-[#FFF9EE] border border-[#F5A623] transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-10 h-10 rounded-xl bg-[#FFF4E0] text-[#F5A623] flex items-center justify-center shrink-0">
-                      <ScanLine size={18} />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-[13.5px] font-bold text-gray-900">
-                        Scan Dokumen
-                      </p>
-                      <p className="text-[11px] text-gray-500 mt-0.5 leading-snug">
-                        Foto tiap halaman, file akan otomatis digabung menjadi
-                        satu PDF
-                      </p>
-                    </div>
-                  </div>
-                  <ChevronRight size={18} className="text-gray-700 shrink-0" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => pdfInputRef.current?.click()}
-                  className="w-full rounded-2xl p-3.5 text-left flex items-center justify-between gap-3 bg-white hover:bg-gray-50 border border-gray-200 transition cursor-pointer"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span className="w-10 h-10 rounded-xl bg-[#FFF4E0] text-[#F5A623] flex items-center justify-center shrink-0">
-                      <FileText size={18} />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-[13.5px] font-bold text-gray-900">
-                        Pilih File PDF
-                      </p>
-                      <p className="text-[11px] text-gray-500 mt-0.5 leading-snug">
-                        Unggah File PDF dari perangkat Anda. Maksimal 10 MB
-                      </p>
-                    </div>
-                  </div>
-                  <ChevronRight size={18} className="text-gray-700 shrink-0" />
-                </button>
-
-                <input
-                  ref={pdfInputRef}
-                  type="file"
-                  accept="application/pdf,.pdf"
-                  onChange={handlePdfSelect}
-                  className="hidden"
-                />
-              </div>
-
-              <div className="text-center pt-5 pb-1">
-                <p className="text-[12px] text-gray-600 mb-1">
-                  Belum punya formulir ?
-                </p>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadTemplate('TEMPLATE LKKB')}
-                  className="text-[12.5px] font-semibold text-[#F5A623] underline cursor-pointer"
-                >
-                  Unduh Template LKKB
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetKey = showLkkbSheet;
+                  setShowLkkbSheet(null);
+                  openScanFormulir(targetKey);
+                }}
+                className="w-full rounded-2xl p-3.5 text-left flex items-center justify-between border border-[#F5A623] cursor-pointer"
+              >
+                <span className="text-[13.5px] font-bold text-gray-900">
+                  Scan Dokumen
+                </span>
+                <ChevronRight size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => pdfInputRef.current?.click()}
+                className="w-full rounded-2xl p-3.5 text-left flex items-center justify-between border border-gray-200 cursor-pointer"
+              >
+                <span className="text-[13.5px] font-bold text-gray-900">
+                  Pilih File PDF
+                </span>
+                <ChevronRight size={18} />
+              </button>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                onChange={handlePdfSelect}
+                className="hidden"
+              />
             </div>
           </div>
         )}
 
-        {/* Lightbox Pratinjau Foto + Timestamp & Lokasi */}
         {lightboxImage && (
           <div className="fixed inset-0 bg-black/65 z-50 flex items-center justify-center px-5">
             <div className="w-full max-w-sm">
-              <div className="flex justify-end mb-2.5">
+              <div className="flex justify-end mb-2">
                 <button
                   type="button"
                   onClick={() => setLightboxImage(null)}
-                  className="w-9 h-9 rounded-full bg-white text-gray-800 flex items-center justify-center shadow-md cursor-pointer"
+                  className="w-9 h-9 rounded-full bg-white flex items-center justify-center cursor-pointer"
                 >
                   <X size={18} />
                 </button>
               </div>
-              <div className="relative rounded-xl overflow-hidden bg-white shadow-xl">
-                <img
-                  src={lightboxImage}
-                  alt="Pratinjau Dokumen"
-                  className="w-full h-56 object-cover"
-                />
-                <div className="bg-black/60 text-white px-3.5 py-2 text-[10.5px] leading-snug">
-                  <p>01 Mei 2026 10:47:35</p>
-                  <p>DKI Jakarta Kota Jakarta Pusat Sawah Besar</p>
-                  <p>6°35.25489&apos;S 106°4955.7278&apos;E</p>
-                </div>
-              </div>
+              <img
+                src={lightboxImage}
+                alt="Pratinjau"
+                className="w-full h-56 object-cover rounded-xl bg-white"
+              />
             </div>
           </div>
         )}
 
-        {/* Modal Konfirmasi sebelum ke Data Penerima Santunan */}
         {showDocConfirmModal && (
-          <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
-            <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
-                <span className="text-[28px] font-bold text-[#F5A623] leading-none">
-                  i
-                </span>
+          <div className="fixed inset-0 bg-black/30 z-50 flex items-center justify-center px-5">
+            <div className="w-full max-w-[320px] bg-white rounded-[20px] px-5 pt-8 pb-7 text-center shadow-xl">
+              {/* Icon Informasi */}
+              <div
+                className="mx-auto w-[58px] h-[58px] rounded-full p-[3px] flex items-center justify-center"
+                style={{
+                  background:
+                    "linear-gradient(135deg, #F5A623 0%, #E94B72 100%)",
+                }}
+              >
+                <div className="w-full h-full rounded-full bg-white flex items-center justify-center">
+                  <span
+                    className="text-[38px] font-bold leading-none"
+                    style={{
+                      background:
+                        "linear-gradient(135deg, #F5A623 0%, #E94B72 100%)",
+                      WebkitBackgroundClip: "text",
+                      WebkitTextFillColor: "transparent",
+                    }}
+                  >
+                    i
+                  </span>
+                </div>
               </div>
 
-              <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
+              {/* Judul */}
+              <h3 className="text-[17px] font-bold text-gray-900 mt-7 mb-3">
                 Konfirmasi
               </h3>
 
-              <p className="text-[12.5px] text-gray-700 leading-relaxed">
-                Sebelum melanjutkan,
-                <br />
-                pastikan data yang diunggah sudah benar.
-              </p>
-              <p className="text-[12.5px] text-gray-700 mt-3 mb-6">
-                Lanjut atur penerima santunan?
-              </p>
+              {/* Deskripsi */}
+              <div className="text-[14px] text-gray-800 leading-[1.4]">
+                <p>
+                  Sebelum melanjutkan, pastikan data yang diunggah sudah benar.
+                </p>
 
-              <div className="grid grid-cols-2 gap-3">
+                <p className="mt-4">Lanjut atur penerima santunan?</p>
+              </div>
+
+              {/* Tombol */}
+              <div className="grid grid-cols-2 gap-3 mt-7">
                 <button
                   type="button"
                   onClick={() => setShowDocConfirmModal(false)}
-                  className="h-[42px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[13.5px] transition cursor-pointer"
+                  className="h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold text-[14px] cursor-pointer"
                 >
                   Kembali
                 </button>
+
                 <button
                   type="button"
                   onClick={() => {
                     setShowDocConfirmModal(false);
-                    setStep('beneficiary');
+                    setStep("beneficiary");
                   }}
-                  className="h-[42px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] transition cursor-pointer"
+                  className="h-[42px] rounded-xl bg-[#F5A623] text-white font-semibold text-[14px] cursor-pointer"
                 >
                   Lanjut
                 </button>
@@ -2333,27 +1996,24 @@ function KlaimPolisContent() {
     );
   }
 
-  /* ==========================================================================
-   * STEP 4: DATA PENERIMA SANTUNAN
-   * ======================================================================== */
-  if (step === 'beneficiary') {
+  if (step === "beneficiary") {
     const isBeneficiaryReady =
-      recipientType === 'Tertanggung' ||
-      (recipientType === 'Ahli Waris' &&
-        (useExistingHeir === 'yes' ||
-          (useExistingHeir === 'change' &&
-            customHeirName.trim() !== '' &&
-            customHeirRelation !== '')));
+      recipientType === "Tertanggung" ||
+      (recipientType === "Ahli Waris" &&
+        (useExistingHeir === "yes" ||
+          (useExistingHeir === "change" &&
+            customHeirName.trim() !== "" &&
+            customHeirRelation !== "")));
 
     return (
-      <div className="min-h-[calc(100dvh-64px)] bg-[#F7F7F7] flex flex-col justify-between pb-6">
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between pb-28">
         <div>
           <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
             <div className="max-w-3xl mx-auto px-4 md:px-6 h-13 flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setStep('upload_docs')}
-                className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
+                onClick={() => setStep("upload_docs")}
+                className="p-1 -ml-1 text-gray-900 cursor-pointer"
               >
                 <ArrowLeft size={20} />
               </button>
@@ -2364,98 +2024,84 @@ function KlaimPolisContent() {
           </header>
 
           <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4 space-y-3">
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
+            <div className="bg-white rounded-2xl p-4 border border-gray-100">
               <p className="text-[13px] font-medium text-gray-900 mb-3">
                 Siapa yang akan menjadi penerima santunan?
               </p>
-
               <div className="flex items-center gap-8">
-                {(['Tertanggung', 'Ahli Waris'] as const).map((opt) => {
-                  const isSelected = recipientType === opt;
-                  return (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => {
-                        setRecipientType(opt);
-                        if (opt === 'Ahli Waris' && !useExistingHeir) {
-                          setUseExistingHeir('yes');
-                        }
-                      }}
-                      className="flex items-center gap-2.5 cursor-pointer"
+                {(["Tertanggung", "Ahli Waris"] as const).map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => {
+                      setRecipientType(opt);
+                      if (opt === "Ahli Waris" && !useExistingHeir)
+                        setUseExistingHeir("yes");
+                    }}
+                    className="flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${recipientType === opt ? "border-[#F5A623]" : "border-gray-300"}`}
                     >
-                      <span
-                        className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                          isSelected ? 'border-[#F5A623]' : 'border-gray-300'
-                        }`}
-                      >
-                        {isSelected && (
-                          <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623]" />
-                        )}
-                      </span>
-                      <span className="text-[13.5px] text-gray-900">{opt}</span>
-                    </button>
-                  );
-                })}
+                      {recipientType === opt && (
+                        <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623]" />
+                      )}
+                    </span>
+                    <span className="text-[13.5px] text-gray-900">{opt}</span>
+                  </button>
+                ))}
               </div>
             </div>
 
-            {recipientType === 'Tertanggung' && (
-              <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-                <h3 className="text-[13.5px] font-bold text-gray-900 mb-2.5">
-                  Informasi Tertanggung
-                </h3>
-                <div className="flex items-center justify-between text-[12.5px]">
-                  <span className="text-gray-500">Nama Lengkap</span>
-                  <span className="font-semibold text-gray-900">
-                    Wahyu Nugroho
-                  </span>
-                </div>
+            {recipientType === "Tertanggung" && (
+              <div className="bg-white rounded-2xl p-4 border border-gray-100 flex justify-between text-[12.5px]">
+                <span className="text-gray-500">Nama Lengkap</span>
+                <span className="font-semibold text-gray-900">
+                  {insuredName}
+                </span>
               </div>
             )}
 
-            {recipientType === 'Ahli Waris' && (
+            {recipientType === "Ahli Waris" && (
               <>
-                <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-                  <h3 className="text-[13.5px] font-bold text-gray-900 mb-2.5">
+                <div className="bg-white rounded-2xl p-4 border border-gray-100 space-y-2 text-[12.5px]">
+                  <h3 className="text-[13px] font-bold text-gray-900 mb-1">
                     Informasi Ahli Waris
                   </h3>
-                  <div className="space-y-2 text-[12.5px]">
-                    <div className="flex items-center justify-between">
-                      <span className="text-gray-500">Nama Lengkap</span>
-                      <span className="font-semibold text-gray-900">
-                        Purnomo
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-gray-500">
-                        Hubungan dengan Tertanggung
-                      </span>
-                      <span className="font-semibold text-gray-900">
-                        Orang tua
-                      </span>
-                    </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Nama Lengkap</span>
+                    <span className="font-semibold text-gray-900">
+                      {existingHeirName}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">
+                      Hubungan dengan Tertanggung
+                    </span>
+                    <span className="font-semibold text-gray-900">
+                      {existingHeirRelation}
+                    </span>
                   </div>
                 </div>
 
-                <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
+                <div className="bg-white rounded-2xl p-4 border border-gray-100">
                   <p className="text-[13px] font-medium text-gray-900 mb-3">
                     Gunakan Ahli Waris ini?
                   </p>
                   <div className="flex items-center gap-8">
                     <button
                       type="button"
-                      onClick={() => setUseExistingHeir('yes')}
+                      onClick={() => setUseExistingHeir("yes")}
                       className="flex items-center gap-2.5 cursor-pointer"
                     >
                       <span
                         className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                          useExistingHeir === 'yes'
-                            ? 'border-[#F5A623]'
-                            : 'border-gray-300'
+                          useExistingHeir === "yes"
+                            ? "border-[#F5A623]"
+                            : "border-gray-300"
                         }`}
                       >
-                        {useExistingHeir === 'yes' && (
+                        {useExistingHeir === "yes" && (
                           <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623]" />
                         )}
                       </span>
@@ -2464,17 +2110,17 @@ function KlaimPolisContent() {
 
                     <button
                       type="button"
-                      onClick={() => setUseExistingHeir('change')}
+                      onClick={() => setUseExistingHeir("change")}
                       className="flex items-center gap-2.5 cursor-pointer"
                     >
                       <span
                         className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                          useExistingHeir === 'change'
-                            ? 'border-[#F5A623]'
-                            : 'border-gray-300'
+                          useExistingHeir === "change"
+                            ? "border-[#F5A623]"
+                            : "border-gray-300"
                         }`}
                       >
-                        {useExistingHeir === 'change' && (
+                        {useExistingHeir === "change" && (
                           <span className="w-2.5 h-2.5 rounded-full bg-[#F5A623]" />
                         )}
                       </span>
@@ -2485,19 +2131,17 @@ function KlaimPolisContent() {
                   </div>
                 </div>
 
-                {useExistingHeir === 'change' && (
+                {useExistingHeir === "change" && (
                   <div className="space-y-3 pt-1">
                     <h3 className="text-[13.5px] font-semibold text-gray-900">
                       Data Ahli Waris lain
                     </h3>
-
                     <FloatingInput
                       label="Nama Ahli Waris"
                       value={customHeirName}
                       onChange={setCustomHeirName}
                       required
                     />
-
                     <FloatingSelectField
                       label="Hubungan dengan Tertanggung"
                       value={customHeirRelation}
@@ -2512,52 +2156,33 @@ function KlaimPolisContent() {
           </div>
         </div>
 
-        <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-6">
-          <button
-            type="button"
-            disabled={!isBeneficiaryReady}
-            onClick={() => setStep('bank_account')}
-            className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white transition cursor-pointer ${
-              isBeneficiaryReady
-                ? 'bg-[#F5A623] hover:bg-[#e59819]'
-                : 'bg-[#D6D6D6] cursor-not-allowed'
-            }`}
-          >
-            Masukkan Data Rekening
-          </button>
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 px-4 md:px-6 py-4 z-30">
+          <div className="max-w-3xl mx-auto">
+            <button
+              type="button"
+              disabled={!isBeneficiaryReady}
+              onClick={() => setStep("bank_account")}
+              className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white ${isBeneficiaryReady ? "bg-[#F5A623] cursor-pointer" : "bg-[#D6D6D6] cursor-not-allowed"}`}
+            >
+              Masukkan Data Rekening
+            </button>
+          </div>
         </div>
       </div>
     );
   }
 
-  /* ==========================================================================
-   * STEP 5: MASUKKAN DATA REKENING + MODAL KONFIRMASI & SUKSES AKHIR
-   * ======================================================================== */
-  const beneficiaryDisplayName =
-    recipientType === 'Tertanggung'
-      ? 'Wahyu Nugroho'
-      : useExistingHeir === 'change'
-      ? customHeirName
-      : 'Purnomo';
-
-  const beneficiaryRelation =
-    recipientType === 'Ahli Waris'
-      ? useExistingHeir === 'change'
-        ? customHeirRelation
-        : 'Orang tua'
-      : '';
-
-  const isBankReady = bankName !== '' && accountNumber.trim().length >= 6;
+  const isBankReady = bankName !== "" && accountNumber.trim().length >= 6;
 
   return (
-    <div className="min-h-[calc(100dvh-64px)] bg-[#F7F7F7] flex flex-col justify-between pb-6">
+    <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between pb-28">
       <div>
         <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
           <div className="max-w-3xl mx-auto px-4 md:px-6 h-13 flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setStep('beneficiary')}
-              className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
+              onClick={() => setStep("beneficiary")}
+              className="p-1 -ml-1 text-gray-900 cursor-pointer"
             >
               <ArrowLeft size={20} />
             </button>
@@ -2568,150 +2193,91 @@ function KlaimPolisContent() {
         </header>
 
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4 space-y-4">
-          <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-            <h3 className="text-[13.5px] font-bold text-gray-900 mb-3">
-              Informasi Penerima Santunan
-            </h3>
-            <div className="space-y-2.5 text-[12.5px]">
-              <div className="flex items-center justify-between">
-                <span className="text-gray-500">Penerima Santunan</span>
-                <span className="font-semibold text-gray-900">
-                  {recipientType}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-gray-500">Nama Lengkap</span>
-                <span className="font-semibold text-gray-900">
-                  {beneficiaryDisplayName}
-                </span>
-              </div>
-              {recipientType === 'Ahli Waris' && (
-                <div className="flex items-center justify-between">
-                  <span className="text-gray-500">
-                    Hubungan dengan Tertanggung
-                  </span>
-                  <span className="font-semibold text-gray-900">
-                    {beneficiaryRelation}
-                  </span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <h3 className="text-[13.5px] font-bold text-gray-900">
-              Nomor Rekening
-            </h3>
-
-            <FloatingSelectField
-              label="Nama Bank"
-              value={bankName}
-              options={BANK_OPTIONS}
-              onChange={setBankName}
-              required
-            />
-
-            <FloatingInput
-              label="Nomor Rekening"
-              inputMode="numeric"
-              value={accountNumber}
-              onChange={(v) => setAccountNumber(v.replace(/\D/g, ''))}
-              required
-            />
-
-            <div className="flex items-start gap-2.5 pt-1">
-              <span className="w-4.5 h-4.5 rounded-full bg-[#B71C1C] text-white text-[10px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                i
+          <div className="bg-white rounded-2xl p-4 border border-gray-100 space-y-2.5 text-[12.5px]">
+            <div className="flex justify-between">
+              <span className="text-gray-500">Penerima Santunan</span>
+              <span className="font-semibold text-gray-900">
+                {recipientType}
               </span>
-              <p className="text-[12px] italic text-gray-800 leading-snug">
-                {recipientType === 'Ahli Waris'
-                  ? 'Pastikan rekening yang dimasukkan merupakan rekening dari Ahli Waris diatas.'
-                  : 'Pastikan rekening yang dimasukkan merupakan rekening dari Tertanggung.'}
-              </p>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-gray-500">Nama Lengkap</span>
+              <span className="font-semibold text-gray-900">
+                {beneficiaryDisplayName}
+              </span>
             </div>
           </div>
+
+          <FloatingSelectField
+            label="Nama Bank"
+            value={bankName}
+            options={BANK_OPTIONS}
+            onChange={setBankName}
+            required
+          />
+          <FloatingInput
+            label="Nomor Rekening"
+            inputMode="numeric"
+            value={accountNumber}
+            onChange={(v) => setAccountNumber(v.replace(/\D/g, ""))}
+            required
+          />
         </div>
       </div>
 
-      <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-6">
-        <button
-          type="button"
-          disabled={!isBankReady}
-          onClick={() => setBankModalState('confirm')}
-          className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white transition cursor-pointer ${
-            isBankReady
-              ? 'bg-[#F5A623] hover:bg-[#e59819]'
-              : 'bg-[#D6D6D6] cursor-not-allowed'
-          }`}
-        >
-          Simpan Data Rekening
-        </button>
+      <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 px-4 md:px-6 py-4 z-30">
+        <div className="max-w-3xl mx-auto">
+          <button
+            type="button"
+            disabled={!isBankReady}
+            onClick={() => setBankModalState("confirm")}
+            className={`w-full h-[46px] rounded-xl font-semibold text-[14px] text-white ${isBankReady ? "bg-[#F5A623] cursor-pointer" : "bg-[#D6D6D6] cursor-not-allowed"}`}
+          >
+            Simpan Data Rekening
+          </button>
+        </div>
       </div>
 
-      {bankModalState === 'confirm' && (
+      {bankModalState === "confirm" && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
           <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-            <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
-              <span className="text-[28px] font-bold text-[#F5A623] leading-none">
-                i
-              </span>
-            </div>
-
             <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
               Konfirmasi
             </h3>
-
-            <p className="text-[12.5px] text-gray-700 leading-relaxed">
-              Pastikan data rekening penerima santunan sudah benar.
-            </p>
-            <p className="text-[12.5px] text-gray-700 mt-3 mb-6">
+            <p className="text-[12.5px] text-gray-700 mb-6">
               Lanjut kirim Pengajuan Klaim?
             </p>
-
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => setBankModalState('none')}
-                className="h-[42px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[13.5px] transition cursor-pointer"
+                onClick={() => setBankModalState("none")}
+                className="h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold cursor-pointer"
               >
                 Kembali
               </button>
               <button
                 type="button"
-                onClick={() => setBankModalState('success')}
-                className="h-[42px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[13.5px] transition cursor-pointer"
+                disabled={submitting}
+                onClick={handleSubmitClaimToDb}
+                className="h-[42px] rounded-xl bg-[#F5A623] text-white font-semibold cursor-pointer"
               >
-                Kirim
+                {submitting ? "Mengirim..." : "Kirim"}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {bankModalState === 'success' && (
+      {bankModalState === "success" && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
           <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-            <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
-              <Check size={30} className="text-[#F5A623]" strokeWidth={2.8} />
-            </div>
-
             <h3 className="text-[16.5px] font-bold text-gray-900 mb-2.5">
               Pengajuan Klaim Terkirim
             </h3>
-
-            <p className="text-[12.5px] text-gray-700 leading-relaxed">
-              Mohon untuk segera mengirimkan Dokumen Asli ke alamat kantor ACA :
-            </p>
-
-            <p className="text-[12.5px] font-bold text-gray-900 leading-snug mt-3 mb-6">
-              Wisma Asia Lt 10,12–15 Jl. Let. Jend. S.Parman Kav 79 Slipi,
-              Jakarta.
-            </p>
-
             <button
               type="button"
-              onClick={() => router.push('/klaim/status')}
-              className="px-6 h-[42px] rounded-xl bg-[#FFF4E0] hover:bg-[#ffecd0] text-[#F5A623] font-semibold text-[13.5px] transition cursor-pointer"
+              onClick={() => router.push("/klaim/status")}
+              className="mt-4 px-6 h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold cursor-pointer"
             >
               Lihat Klaim Saya
             </button>
@@ -2721,10 +2287,6 @@ function KlaimPolisContent() {
     </div>
   );
 }
-
-/* ============================================================================
- * SUB-COMPONENTS
- * ========================================================================== */
 
 function CompactDocUploadCard({
   title,
@@ -2751,7 +2313,6 @@ function CompactDocUploadCard({
           {subtitle}
         </p>
       )}
-
       <div className="mt-3">
         {preview ? (
           <div className="relative inline-block">
@@ -2765,7 +2326,7 @@ function CompactDocUploadCard({
               type="button"
               onClick={onRemoveClick}
               className="w-5 h-5 rounded-full bg-[#FCEBF3] text-[#D81B60] flex items-center justify-center shadow-2xs cursor-pointer"
-              style={{ position: 'absolute', top: '-6px', right: '-6px' }}
+              style={{ position: "absolute", top: "-6px", right: "-6px" }}
             >
               <X size={11} strokeWidth={2.5} />
             </button>
@@ -2799,14 +2360,13 @@ function FloatingInput({
   label: string;
   value: string;
   onChange: (val: string) => void;
-  inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode'];
+  inputMode?: React.HTMLAttributes<HTMLInputElement>["inputMode"];
   required?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
   const showFloatingLabel = focused || value.length > 0;
-
   return (
-    <div className="relative bg-white rounded-xl px-4 h-[54px] border border-gray-200 focus-within:border-[#D81B60] flex flex-col justify-center transition-colors">
+    <div className="relative bg-white rounded-xl px-4 h-[54px] border border-gray-200 focus-within:border-[#D81B60] flex flex-col justify-center">
       {showFloatingLabel ? (
         <label className="block text-[10.5px] text-gray-400 leading-none mb-1">
           {label}
@@ -2818,7 +2378,6 @@ function FloatingInput({
           {required && <span className="text-[#D32F2F]">*</span>}
         </span>
       )}
-
       <input
         type="text"
         inputMode={inputMode}
@@ -2827,9 +2386,7 @@ function FloatingInput({
         onBlur={() => setFocused(false)}
         onChange={(e) => onChange(e.target.value)}
         required={required}
-        className={`w-full text-[13.5px] font-medium text-gray-900 focus:outline-none bg-transparent ${
-          !showFloatingLabel ? 'absolute inset-0 px-4 opacity-0' : ''
-        }`}
+        className={`w-full text-[13.5px] font-medium text-gray-900 focus:outline-none bg-transparent ${!showFloatingLabel ? "absolute inset-0 px-4 opacity-0" : ""}`}
       />
     </div>
   );
@@ -2856,12 +2413,11 @@ function FloatingSelectField({
       if (
         containerRef.current &&
         !containerRef.current.contains(e.target as Node)
-      ) {
+      )
         setIsOpen(false);
-      }
     };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
   }, []);
 
   return (
@@ -2869,67 +2425,32 @@ function FloatingSelectField({
       <button
         type="button"
         onClick={() => setIsOpen((prev) => !prev)}
-        className={`w-full text-left bg-white rounded-xl px-4 h-[54px] border transition-all flex items-center justify-between cursor-pointer ${
+        className={`w-full text-left bg-white rounded-xl px-4 h-[54px] border flex items-center justify-between cursor-pointer ${
           isOpen
-            ? 'border-[#D81B60] ring-2 ring-[#D81B60]/15'
-            : 'border-gray-200 hover:border-gray-300'
+            ? "border-[#D81B60] ring-2 ring-[#D81B60]/15"
+            : "border-gray-200"
         }`}
       >
-        <div className="min-w-0 pr-2">
-          {value ? (
-            <>
-              <span className="block text-[10.5px] text-gray-400 leading-none mb-1">
-                {label}
-                {required && <span className="text-[#D32F2F]">*</span>}
-              </span>
-              <span className="block text-[13.5px] font-medium text-gray-900 truncate">
-                {value}
-              </span>
-            </>
-          ) : (
-            <span className="block text-[13.5px] text-gray-500 truncate">
-              {label}
-              {required && <span className="text-[#D32F2F]">*</span>}
-            </span>
-          )}
-        </div>
-        <ChevronDown
-          size={18}
-          className={`shrink-0 transition-transform duration-200 ${
-            isOpen ? 'rotate-180 text-[#D81B60]' : 'text-gray-700'
-          }`}
-        />
+        <span className="text-[13.5px] text-gray-800">
+          {value || `${label}${required ? "*" : ""}`}
+        </span>
+        <ChevronDown size={18} />
       </button>
-
       {isOpen && (
-        <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl shadow-[0_10px_25px_rgba(0,0,0,0.09)] border border-gray-100 py-1.5 z-40 max-h-56 overflow-y-auto">
-          {options.map((opt) => {
-            const isSelected = value === opt;
-            return (
-              <button
-                key={opt}
-                type="button"
-                onClick={() => {
-                  onChange(opt);
-                  setIsOpen(false);
-                }}
-                className={`w-full px-4 py-2.5 text-left text-[13px] flex items-center justify-between transition-colors cursor-pointer ${
-                  isSelected
-                    ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
-                    : 'text-gray-700 hover:bg-gray-50 font-medium'
-                }`}
-              >
-                <span>{opt}</span>
-                {isSelected && (
-                  <Check
-                    size={15}
-                    className="text-[#D81B60] shrink-0"
-                    strokeWidth={2.5}
-                  />
-                )}
-              </button>
-            );
-          })}
+        <div className="absolute left-0 right-0 mt-1.5 bg-white rounded-xl shadow-lg border border-gray-100 py-1.5 z-40">
+          {options.map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              onClick={() => {
+                onChange(opt);
+                setIsOpen(false);
+              }}
+              className="w-full px-4 py-2.5 text-left text-[13px] hover:bg-gray-50 cursor-pointer"
+            >
+              {opt}
+            </button>
+          ))}
         </div>
       )}
     </div>

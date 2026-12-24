@@ -11,8 +11,11 @@ import {
   ChevronRight,
 } from 'lucide-react';
 import {
+  buildLoginRedirectUrl,
+  clearParticipantSession,
   fetchParticipantProfile,
   getParticipantToken,
+  UnauthorizedError,
   updateParticipantProfile,
 } from '@/lib/api';
 
@@ -440,14 +443,17 @@ export default function InformasiProfilPage() {
   });
 
   useEffect(() => {
+    let active = true;
     const token = getParticipantToken();
     if (!token) {
-      router.replace('/login');
+      clearParticipantSession();
+      router.replace(buildLoginRedirectUrl('/profil/info'));
       return;
     }
 
     fetchParticipantProfile()
       .then((data) => {
+        if (!active) return;
         setProfile({
           nama: data.full_name || '',
           telepon: data.phone_number || '',
@@ -458,13 +464,23 @@ export default function InformasiProfilPage() {
         });
       })
       .catch((err) => {
+        if (!active) return;
+        if (err instanceof UnauthorizedError || !getParticipantToken()) {
+          clearParticipantSession();
+          router.replace(buildLoginRedirectUrl('/profil/info', 'session_expired'));
+          return;
+        }
         setErrorMsg(
           err instanceof Error ? err.message : 'Gagal memuat informasi profil'
         );
       })
       .finally(() => {
-        setLoading(false);
+        if (active) setLoading(false);
       });
+
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   const handleSave = async (e: React.FormEvent) => {

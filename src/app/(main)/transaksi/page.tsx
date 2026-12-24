@@ -1,54 +1,102 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { ChevronDown, FileX2, Check } from 'lucide-react';
-import {
-  INITIAL_TRANSACTIONS,
-  TransactionStatus,
-  formatRupiah,
-} from '@/lib/mockTransactions';
+import { getParticipantToken, notifyParticipantUnauthorized } from '@/lib/api';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL;
+
+type TransactionStatus = 'belum_bayar' | 'berhasil' | 'dibatalkan';
+
+interface TransactionItem {
+  id: string;
+  policyId: string;
+  transactionNumber: string;
+  category: string;
+  provider: string;
+  providerLogo: string;
+  productName: string;
+  basePremium: number;
+  platformFee: number;
+  totalPayment: number;
+  paymentMethod: string;
+  status: TransactionStatus;
+  dueDate: string;
+  transactionTime: string;
+  paymentTime?: string;
+  cancelTime?: string;
+}
 
 const TABS: { key: TransactionStatus; label: string; subtitle: string }[] = [
-  {
-    key: 'belum_bayar',
-    label: 'Belum Bayar',
-    subtitle: 'Transaksi Belum Bayar',
-  },
-  {
-    key: 'berhasil',
-    label: 'Berhasil',
-    subtitle: 'Transaksi Berhasil',
-  },
-  {
-    key: 'dibatalkan',
-    label: 'Dibatalkan',
-    subtitle: 'Transaksi Dibatalkan',
-  },
+  { key: 'belum_bayar', label: 'Belum Bayar', subtitle: 'Transaksi Belum Bayar' },
+  { key: 'berhasil', label: 'Berhasil', subtitle: 'Transaksi Berhasil' },
+  { key: 'dibatalkan', label: 'Dibatalkan', subtitle: 'Transaksi Dibatalkan' },
 ];
 
-const CATEGORIES = [
-  'Semua Asuransi',
+const FALLBACK_CATEGORIES = [
   'Asuransi Kendaraan',
   'Asuransi Kecelakaan',
   'Asuransi Perjalanan',
 ];
 
+function formatRupiah(amount: number): string {
+  return 'Rp ' + Math.round(amount || 0).toLocaleString('id-ID');
+}
+
+function ProviderLogo({ logo, provider }: { logo: string; provider: string }) {
+  const [broken, setBroken] = useState(false);
+
+  useEffect(() => {
+    setBroken(false);
+  }, [logo]);
+
+  const isUrl =
+    !!logo &&
+    (logo.startsWith('/') ||
+      logo.startsWith('http://') ||
+      logo.startsWith('https://') ||
+      logo.startsWith('data:'));
+
+  if (isUrl && !broken) {
+    return (
+      <img
+        src={logo}
+        alt={provider}
+        onError={() => setBroken(true)}
+        className="max-h-9 max-w-full object-contain"
+      />
+    );
+  }
+
+  const initials = (provider || 'AS')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() || '')
+    .join('');
+
+  return (
+    <span className="inline-flex h-8 px-2 items-center justify-center rounded-lg bg-[#0284C7] text-[10.5px] font-extrabold text-white">
+      {initials || 'AS'}
+    </span>
+  );
+}
+
 export default function RiwayatTransaksiPage() {
   const [activeTab, setActiveTab] = useState<TransactionStatus>('belum_bayar');
   const [selectedCategory, setSelectedCategory] = useState('Semua Asuransi');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [categories, setCategories] = useState<string[]>(FALLBACK_CATEGORIES);
+  const [transactions, setTransactions] = useState<TransactionItem[]>([]);
+  const [loading, setLoading] = useState(true);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   const currentTabInfo = TABS.find((t) => t.key === activeTab)!;
 
-  // Tutup dropdown otomatis jika klik di luar area menu
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target as Node)
-      ) {
+      if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
         setIsDropdownOpen(false);
       }
     };
@@ -56,22 +104,88 @@ export default function RiwayatTransaksiPage() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const filteredTransactions = INITIAL_TRANSACTIONS.filter((item) => {
-    const matchStatus = item.status === activeTab;
-    const matchCategory =
-      selectedCategory === 'Semua Asuransi' ||
-      item.category === selectedCategory;
-    return matchStatus && matchCategory;
-  });
+  useEffect(() => {
+    let active = true;
+    const token = getParticipantToken();
+    if (!token || !API_BASE) return;
+
+    fetch(`${API_BASE}/api/v1/policies/categories`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((payload) => {
+        if (!active) return;
+        const rows: string[] = Array.isArray(payload?.data) ? payload.data : [];
+        if (rows.length > 0) {
+          setCategories(rows);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const token = getParticipantToken();
+    if (!token || !API_BASE) {
+      setTransactions([]);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    const params = new URLSearchParams({
+      status: activeTab,
+      category: selectedCategory,
+    });
+
+    fetch(`${API_BASE}/api/v1/transactions?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store',
+    })
+      .then((res) => {
+        if (res.status === 401) {
+          notifyParticipantUnauthorized('session_expired', token);
+          return Promise.reject();
+        }
+        return res.ok ? res.json() : Promise.reject();
+      })
+      .then((payload) => {
+        if (!active) return;
+        setTransactions(Array.isArray(payload?.data) ? payload.data : []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setTransactions([]);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [activeTab, selectedCategory]);
+
+  const categoryOptions = useMemo(() => {
+    const merged = new Set<string>([
+      'Semua Asuransi',
+      ...categories,
+      ...transactions.map((t) => t.category).filter(Boolean),
+    ]);
+    return Array.from(merged);
+  }, [categories, transactions]);
 
   return (
     <div className="min-h-screen bg-[#F7F7F7] pb-24">
-      {/* 1. Header Ungu-Magenta */}
       <section
         className="w-full pt-7 pb-6 px-4 md:px-6 text-white"
         style={{
-          background:
-            'linear-gradient(180deg, #830958 0%, #A80E5D 75%, #B81260 100%)',
+          background: 'linear-gradient(180deg, #830958 0%, #A80E5D 75%, #B81260 100%)',
         }}
       >
         <div className="max-w-4xl mx-auto flex items-center justify-between">
@@ -86,7 +200,6 @@ export default function RiwayatTransaksiPage() {
         </div>
       </section>
 
-      {/* 2. Bar Tab Status (Belum Bayar | Berhasil | Dibatalkan) */}
       <div className="bg-white border-b border-gray-200 sticky top-0 md:top-16 z-20">
         <div className="max-w-4xl mx-auto grid grid-cols-3">
           {TABS.map((tab) => {
@@ -97,9 +210,7 @@ export default function RiwayatTransaksiPage() {
                 type="button"
                 onClick={() => setActiveTab(tab.key)}
                 className={`py-3.5 text-[12.5px] md:text-sm font-semibold text-center relative transition-colors cursor-pointer ${
-                  isActive
-                    ? 'text-[#D81B60]'
-                    : 'text-gray-500 hover:text-gray-800'
+                  isActive ? 'text-[#D81B60]' : 'text-gray-500 hover:text-gray-800'
                 }`}
               >
                 {tab.label}
@@ -112,15 +223,12 @@ export default function RiwayatTransaksiPage() {
         </div>
       </div>
 
-      {/* 3. Konten Daftar Transaksi */}
       <div className="max-w-4xl mx-auto px-4 md:px-6 pt-5">
-        {/* Baris Judul & Custom Dropdown Filter */}
         <div className="flex items-center justify-between gap-3 mb-4">
           <h2 className="text-[13.5px] md:text-sm font-bold text-gray-900">
             {currentTabInfo.subtitle}
           </h2>
 
-          {/* Custom Dropdown */}
           <div className="relative" ref={dropdownRef}>
             <button
               type="button"
@@ -135,17 +243,14 @@ export default function RiwayatTransaksiPage() {
               <ChevronDown
                 size={15}
                 className={`shrink-0 transition-transform duration-200 ${
-                  isDropdownOpen
-                    ? 'rotate-180 text-[#D81B60]'
-                    : 'text-gray-400'
+                  isDropdownOpen ? 'rotate-180 text-[#D81B60]' : 'text-gray-400'
                 }`}
               />
             </button>
 
-            {/* Menu Pilihan Dropdown */}
             {isDropdownOpen && (
               <div className="absolute right-0 mt-1.5 w-48 bg-white rounded-xl shadow-[0_10px_25px_rgba(0,0,0,0.08)] border border-gray-100 py-1.5 z-30">
-                {CATEGORIES.map((category) => {
+                {categoryOptions.map((category) => {
                   const isSelected = selectedCategory === category;
                   return (
                     <button
@@ -163,11 +268,7 @@ export default function RiwayatTransaksiPage() {
                     >
                       <span>{category}</span>
                       {isSelected && (
-                        <Check
-                          size={14}
-                          className="text-[#D81B60] shrink-0"
-                          strokeWidth={2.5}
-                        />
+                        <Check size={14} className="text-[#D81B60] shrink-0" strokeWidth={2.5} />
                       )}
                     </button>
                   );
@@ -177,43 +278,42 @@ export default function RiwayatTransaksiPage() {
           </div>
         </div>
 
-        {/* List Kartu Transaksi atau Empty State */}
-        {filteredTransactions.length === 0 ? (
+        {loading ? (
+          <div className="space-y-3.5">
+            {[0, 1].map((i) => (
+              <div
+                key={i}
+                className="h-32 rounded-2xl bg-white border border-gray-100 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : transactions.length === 0 ? (
           <div className="py-24 flex flex-col items-center justify-center text-center">
             <div className="w-16 h-16 rounded-2xl bg-gray-200/70 text-gray-400 flex items-center justify-center mb-3">
               <FileX2 size={32} />
             </div>
-            <p className="text-[13px] font-medium text-gray-400">
-              Tidak ada transaksi
-            </p>
+            <p className="text-[13px] font-medium text-gray-400">Tidak ada transaksi</p>
           </div>
         ) : (
           <div className="space-y-3.5">
-            {filteredTransactions.map((trx) => (
+            {transactions.map((trx) => (
               <div
                 key={trx.id}
                 className="bg-white rounded-2xl p-4 shadow-xs border border-gray-100"
               >
-                {/* Bagian Atas: Logo Mitra & Info Produk */}
                 <Link
                   href={`/transaksi/${trx.id}`}
                   className="flex items-center gap-3.5 pb-3.5 border-b border-gray-100"
                 >
                   <div className="w-14 h-10 flex items-center justify-center shrink-0">
-                    <img
-                      src={trx.providerLogo}
-                      alt={trx.productName}
-                      className="max-h-9 max-w-full object-contain"
-                    />
+                    <ProviderLogo logo={trx.providerLogo} provider={trx.provider} />
                   </div>
                   <div className="flex-1 min-w-0">
                     <h3 className="text-[14px] font-bold text-gray-900 truncate">
                       {trx.productName}
                     </h3>
                     <div className="flex items-center justify-between gap-2 mt-1">
-                      <span className="text-[11.5px] text-gray-400">
-                        Total Pembayaran
-                      </span>
+                      <span className="text-[11.5px] text-gray-400">Total Pembayaran</span>
                       <span className="text-[13.5px] font-bold text-gray-900">
                         {formatRupiah(trx.totalPayment)}
                       </span>
@@ -221,13 +321,10 @@ export default function RiwayatTransaksiPage() {
                   </div>
                 </Link>
 
-                {/* Bagian Bawah: Status / Tombol Aksi */}
                 {trx.status === 'belum_bayar' && (
                   <div className="pt-3 flex items-center justify-between gap-3">
                     <div>
-                      <p className="text-[11px] text-gray-400">
-                        Bayar Sebelum:
-                      </p>
+                      <p className="text-[11px] text-gray-400">Bayar Sebelum:</p>
                       <p className="text-[11.5px] font-semibold text-[#F5A623] mt-0.5">
                         {trx.dueDate}
                       </p>
