@@ -23,10 +23,19 @@ import {
   X,
 } from "lucide-react";
 import {
+  buildClaimStorageFolder,
+  generateDraftClaimCode,
   getParticipantToken,
   uploadParticipantClaimDocument,
   dataUrlToFile,
 } from "@/lib/api";
+import {
+  applyTimestampWatermark,
+  getOptionalGeoInfo,
+  isWatermarkEligibleFile,
+  type GeoWatermarkInfo,
+  type GeoLabelStatus,
+} from "@/lib/imageWatermark";
 import FilterDropdown from "@/components/FilterDropdown";
 import { formatRupiah } from "@/lib/mockAccidentProducts";
 
@@ -73,6 +82,12 @@ interface PolicyRecord {
   category: string;
   provider: string;
   providerLogo: string;
+  providerContact?: {
+    phone?: string;
+    email?: string;
+    website?: string;
+    address?: string;
+  };
   productName: string;
   period: string;
   coverageType?: string;
@@ -353,6 +368,18 @@ function KlaimPolisContent() {
   } | null>(null);
   const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
   const [capturedFile, setCapturedFile] = useState<File | null>(null);
+  const [watermarkTimestamp, setWatermarkTimestamp] = useState<Date | null>(
+    null,
+  );
+  const [watermarkGeoInfo, setWatermarkGeoInfo] =
+    useState<GeoWatermarkInfo | null>(null);
+  const [watermarkGeoStatus, setWatermarkGeoStatus] = useState<
+    "idle" | "loading" | GeoLabelStatus
+  >("idle");
+  const [watermarkPreview, setWatermarkPreview] = useState<string | null>(null);
+  const [watermarkFile, setWatermarkFile] = useState<File | null>(null);
+  const [watermarkProcessing, setWatermarkProcessing] = useState<boolean>(false);
+  const watermarkSeqRef = useRef<number>(0);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   const [scanDocKey, setScanDocKey] = useState<string | null>(null);
@@ -381,6 +408,22 @@ function KlaimPolisContent() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
   const scanGalleryInputRef = useRef<HTMLInputElement>(null);
+  const draftClaimCodeRef = useRef<string>("");
+
+  const getOrCreateDraftClaimCode = () => {
+    if (!draftClaimCodeRef.current) {
+      draftClaimCodeRef.current = generateDraftClaimCode();
+    }
+    return draftClaimCodeRef.current;
+  };
+
+  const getClaimDocumentsFolder = () =>
+    buildClaimStorageFolder({
+      policyNumber: selectedPolicy?.policyNumber,
+      holderName: selectedPolicy?.insured?.name,
+      claimCode: getOrCreateDraftClaimCode(),
+      bucket: "documents",
+    });
 
   useEffect(() => {
     let active = true;
@@ -494,6 +537,7 @@ function KlaimPolisContent() {
     setLkkbFileNames({});
     setSelectedRadioOptions({});
     setAgreed(false);
+    draftClaimCodeRef.current = "";
     setSelectedPolicy(pol);
     setStep("select_benefit");
 
@@ -534,15 +578,95 @@ function KlaimPolisContent() {
     selectedPolicy?.category === "Asuransi Kendaraan" &&
     (isTotalLossVehicle || isVehicleInspectionFlow);
 
+  const resetWatermarkState = () => {
+    watermarkSeqRef.current += 1;
+    setWatermarkTimestamp(null);
+    setWatermarkGeoInfo(null);
+    setWatermarkGeoStatus("idle");
+    setWatermarkPreview(null);
+    setWatermarkFile(null);
+    setWatermarkProcessing(false);
+  };
+
+  const buildWatermarkOptions = (ts: Date, geo: GeoWatermarkInfo | null) => {
+    if (!geo || geo.status !== "ok") {
+      return { timestamp: ts, locationText: null, coordinatesText: null };
+    }
+    if (geo.addressText) {
+      return {
+        timestamp: ts,
+        locationText: geo.addressText,
+        coordinatesText: geo.coordinatesText,
+      };
+    }
+    return {
+      timestamp: ts,
+      locationText: geo.fallbackCoordsText,
+      coordinatesText: null,
+    };
+  };
+
+  const applyAutoWatermarkForCamera = async (file: File, ts: Date) => {
+    const seq = ++watermarkSeqRef.current;
+    if (!isWatermarkEligibleFile(file)) {
+      setWatermarkProcessing(false);
+      setWatermarkPreview(null);
+      setWatermarkFile(null);
+      return;
+    }
+
+    setWatermarkProcessing(true);
+    setWatermarkGeoStatus("loading");
+    try {
+      const geo = await getOptionalGeoInfo(5000, 3500);
+      if (seq !== watermarkSeqRef.current) return;
+      setWatermarkGeoInfo(geo);
+      setWatermarkGeoStatus(geo.status);
+
+      const result = await applyTimestampWatermark(
+        file,
+        buildWatermarkOptions(ts, geo),
+      );
+      if (seq !== watermarkSeqRef.current) return;
+      if (result.applied) {
+        setWatermarkPreview(result.dataUrl);
+        setWatermarkFile(result.file);
+      } else {
+        setWatermarkPreview(null);
+        setWatermarkFile(null);
+      }
+    } catch {
+      if (seq !== watermarkSeqRef.current) return;
+      try {
+        const fallback = await applyTimestampWatermark(file, { timestamp: ts });
+        if (seq !== watermarkSeqRef.current) return;
+        if (fallback.applied) {
+          setWatermarkPreview(fallback.dataUrl);
+          setWatermarkFile(fallback.file);
+        }
+      } catch {
+        setWatermarkPreview(null);
+        setWatermarkFile(null);
+      }
+    } finally {
+      if (seq === watermarkSeqRef.current) {
+        setWatermarkProcessing(false);
+      }
+    }
+  };
+
   const openCamera = (key: string, title: string) => {
     setCameraTarget({ key, title });
     setCapturedPreview(null);
     setCapturedFile(null);
+    resetWatermarkState();
   };
 
   const handleShutter = () => {
     if (!cameraTarget) return;
     setCapturedFile(null);
+    resetWatermarkState();
+    setWatermarkTimestamp(new Date());
     setCapturedPreview(
       generateDocPreviewSvg(
         cameraTarget.title,
@@ -553,27 +677,59 @@ function KlaimPolisContent() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    const capturedAt = new Date();
     setCapturedFile(file);
+    setWatermarkTimestamp(capturedAt);
+    setWatermarkPreview(null);
+    setWatermarkFile(null);
+    setWatermarkGeoInfo(null);
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") setCapturedPreview(reader.result);
     };
     reader.readAsDataURL(file);
+    void applyAutoWatermarkForCamera(file, capturedAt);
   };
 
   const handleSaveCamera = async () => {
-    if (!cameraTarget || !capturedPreview) return;
+    if (!cameraTarget || !capturedPreview || watermarkProcessing) return;
     const key = cameraTarget.key;
     const title = cameraTarget.title;
-    const preview = capturedPreview;
-    const fileToUpload =
-      capturedFile || dataUrlToFile(preview, `${key}.jpg`);
+    const eligible =
+      Boolean(capturedFile) && isWatermarkEligibleFile(capturedFile!);
+
+    let preview = watermarkPreview || capturedPreview;
+    let fileToUpload =
+      watermarkFile ||
+      capturedFile ||
+      dataUrlToFile(capturedPreview, `${key}.jpg`);
+
+    // Pastikan jika user sempat langsung klik Simpan, foto non-PDF/non-SVG tetap di-watermark
+    if (eligible && capturedFile && (!watermarkFile || !watermarkPreview)) {
+      try {
+        const res = await applyTimestampWatermark(
+          capturedFile,
+          buildWatermarkOptions(
+            watermarkTimestamp || new Date(),
+            watermarkGeoInfo,
+          ),
+        );
+        if (res.applied) {
+          preview = res.dataUrl;
+          fileToUpload = res.file;
+        }
+      } catch {
+        // Fallback aman ke file asli jika canvas gagal
+      }
+    }
 
     setUploadedDocs((prev) => ({ ...prev, [key]: preview }));
     setCameraTarget(null);
     setCapturedPreview(null);
     setCapturedFile(null);
+    resetWatermarkState();
 
     setUploadingDocKey(key);
     try {
@@ -581,7 +737,7 @@ function KlaimPolisContent() {
         file: fileToUpload,
         fileName: fileToUpload.name || `${key}.jpg`,
         label: title,
-        folder: "claims/documents",
+        folder: getClaimDocumentsFolder(),
       });
       if (uploaded?.object_key) {
         setUploadedDocKeys((prev) => ({ ...prev, [key]: uploaded.object_key }));
@@ -613,9 +769,33 @@ function KlaimPolisContent() {
     });
   };
 
-  const handleScanGalleryPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleScanGalleryPick = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
+    const capturedAt = new Date();
+    if (isWatermarkEligibleFile(file)) {
+      try {
+        const geo = watermarkGeoInfo || (await getOptionalGeoInfo(5000, 3500));
+        if (!watermarkGeoInfo) setWatermarkGeoInfo(geo);
+        const result = await applyTimestampWatermark(
+          file,
+          buildWatermarkOptions(capturedAt, geo),
+        );
+        if (result.applied && result.dataUrl) {
+          setScannedPages((prev) => {
+            const updated = [...prev, result.dataUrl];
+            setActiveScanIndex(updated.length - 1);
+            return updated;
+          });
+          return;
+        }
+      } catch {
+        // Fallback baca file asli bila canvas gagal
+      }
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (typeof reader.result === "string") {
@@ -662,7 +842,7 @@ function KlaimPolisContent() {
         file,
         fileName: file.name,
         label: key,
-        folder: "claims/documents",
+        folder: getClaimDocumentsFolder(),
       });
       if (uploaded?.object_key) {
         setUploadedDocKeys((prev) => ({ ...prev, [key]: uploaded.object_key }));
@@ -717,7 +897,7 @@ function KlaimPolisContent() {
         file,
         fileName: file.name,
         label: key,
-        folder: "claims/documents",
+        folder: getClaimDocumentsFolder(),
       });
       if (uploaded?.object_key) {
         setUploadedDocKeys((prev) => ({ ...prev, [key]: uploaded.object_key }));
@@ -764,6 +944,7 @@ function KlaimPolisContent() {
         },
         body: JSON.stringify({
           policy_id: selectedPolicy.id,
+          draft_claim_code: getOrCreateDraftClaimCode(),
           claim_type: selectedBenefit,
           loss_cause: lossCause,
           other_impacts: otherImpacts.join(", "),
@@ -786,6 +967,7 @@ function KlaimPolisContent() {
         alert(data?.message || "Gagal mengirim pengajuan klaim");
         return;
       }
+      draftClaimCodeRef.current = "";
       setBankModalState("success");
     } finally {
       setSubmitting(false);
@@ -909,6 +1091,17 @@ function KlaimPolisContent() {
 
   if (cameraTarget) {
     const isKtp = cameraTarget.key.includes("ktp");
+    const canWatermarkCaptured =
+      Boolean(capturedFile) && isWatermarkEligibleFile(capturedFile!);
+    const displayPreview = watermarkPreview || capturedPreview;
+    const geoNoticeText =
+      watermarkGeoStatus === "denied"
+        ? "Izin lokasi ditolak — hanya cap waktu yang ditambahkan."
+        : watermarkGeoStatus === "timeout"
+          ? "Lokasi timeout — hanya cap waktu yang ditambahkan."
+          : watermarkGeoStatus === "unavailable"
+            ? "Lokasi tidak tersedia — hanya cap waktu yang ditambahkan."
+            : "";
     return (
       <div className="fixed inset-0 bg-[#6E6E6E] z-50 flex flex-col justify-between text-white">
         <header className="bg-[#0D0D0D] px-4 h-15 flex items-center gap-3">
@@ -918,6 +1111,7 @@ function KlaimPolisContent() {
               setCameraTarget(null);
               setCapturedPreview(null);
               setCapturedFile(null);
+              resetWatermarkState();
             }}
             className="w-8 h-8 rounded-full bg-white/15 flex items-center justify-center cursor-pointer"
           >
@@ -927,13 +1121,28 @@ function KlaimPolisContent() {
             {isKtp ? "Foto E-KTP" : "Ambil Foto Dokumen"}
           </h1>
         </header>
-        <div className="flex-1 flex items-center justify-center px-5">
-          {capturedPreview ? (
-            <img
-              src={capturedPreview}
-              alt={cameraTarget.title}
-              className="w-full max-w-md h-56 object-cover rounded-2xl bg-white"
-            />
+        <div className="flex-1 flex flex-col items-center justify-center px-5 gap-2.5 overflow-y-auto py-4">
+          {displayPreview ? (
+            <>
+              <div className="relative w-full max-w-md rounded-2xl overflow-hidden bg-black/40 border border-white/15">
+                <img
+                  src={displayPreview}
+                  alt={cameraTarget.title}
+                  className="w-full max-h-[64vh] object-contain mx-auto"
+                />
+                {watermarkProcessing && (
+                  <div className="absolute inset-0 bg-black/50 flex items-center justify-center text-[12px] font-medium px-4 text-center">
+                    Menambahkan cap waktu &amp; lokasi...
+                  </div>
+                )}
+              </div>
+
+              {canWatermarkCaptured && !watermarkProcessing && geoNoticeText && (
+                <p className="w-full max-w-md text-[11px] text-white/85 text-center leading-snug">
+                  {geoNoticeText}
+                </p>
+              )}
+            </>
           ) : (
             <div className="w-full max-w-md h-56 rounded-2xl border-2 border-white/90 bg-white/10 flex flex-col items-center justify-center p-4 text-center">
               <Camera size={36} className="text-white/80 mb-2" />
@@ -964,6 +1173,7 @@ function KlaimPolisContent() {
                 onClick={() => {
                   setCapturedPreview(null);
                   setCapturedFile(null);
+                  resetWatermarkState();
                 }}
                 className="text-[15px] cursor-pointer"
               >
@@ -971,10 +1181,11 @@ function KlaimPolisContent() {
               </button>
               <button
                 type="button"
+                disabled={watermarkProcessing}
                 onClick={handleSaveCamera}
-                className="text-[15px] font-semibold cursor-pointer"
+                className="text-[15px] font-semibold cursor-pointer disabled:opacity-50"
               >
-                Simpan
+                {watermarkProcessing ? "Memproses..." : "Simpan"}
               </button>
             </div>
           ) : (
@@ -1922,7 +2133,7 @@ function KlaimPolisContent() {
               <img
                 src={lightboxImage}
                 alt="Pratinjau"
-                className="w-full h-56 object-cover rounded-xl bg-white"
+                className="w-full max-h-[75vh] object-contain rounded-xl bg-black/80"
               />
             </div>
           </div>
@@ -2193,35 +2404,64 @@ function KlaimPolisContent() {
         </header>
 
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4 space-y-4">
-          <div className="bg-white rounded-2xl p-4 border border-gray-100 space-y-2.5 text-[12.5px]">
-            <div className="flex justify-between">
-              <span className="text-gray-500">Penerima Santunan</span>
-              <span className="font-semibold text-gray-900">
-                {recipientType}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Nama Lengkap</span>
-              <span className="font-semibold text-gray-900">
-                {beneficiaryDisplayName}
-              </span>
+          <div className="bg-white rounded-2xl p-4 border border-gray-100 space-y-3 text-[12.5px]">
+            <h2 className="text-[13.5px] font-bold text-gray-900">
+              Informasi Penerima Santunan
+            </h2>
+            <div className="space-y-2.5">
+              <div className="flex items-start justify-between gap-4">
+                <span className="text-gray-500">Penerima Santunan</span>
+                <span className="font-semibold text-gray-900 text-right">
+                  {recipientType || "-"}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <span className="text-gray-500">Nama Lengkap</span>
+                <span className="font-semibold text-gray-900 text-right">
+                  {beneficiaryDisplayName || "-"}
+                </span>
+              </div>
+              {recipientType === "Ahli Waris" && beneficiaryRelation && (
+                <div className="flex items-start justify-between gap-4">
+                  <span className="text-gray-500">
+                    Hubungan dengan Tertanggung
+                  </span>
+                  <span className="font-semibold text-gray-900 text-right">
+                    {beneficiaryRelation}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
-          <FloatingSelectField
-            label="Nama Bank"
-            value={bankName}
-            options={BANK_OPTIONS}
-            onChange={setBankName}
-            required
-          />
-          <FloatingInput
-            label="Nomor Rekening"
-            inputMode="numeric"
-            value={accountNumber}
-            onChange={(v) => setAccountNumber(v.replace(/\D/g, ""))}
-            required
-          />
+          <div className="space-y-3">
+            <h2 className="text-[13.5px] font-bold text-gray-900 px-0.5">
+              Nomor Rekening
+            </h2>
+            <FloatingSelectField
+              label="Nama Bank"
+              value={bankName}
+              options={BANK_OPTIONS}
+              onChange={setBankName}
+              required
+            />
+            <FloatingInput
+              label="Nomor Rekening"
+              inputMode="numeric"
+              value={accountNumber}
+              onChange={(v) => setAccountNumber(v.replace(/\D/g, ""))}
+              required
+            />
+            <div className="flex items-start gap-2.5 pt-0.5 px-0.5">
+              <span className="w-[18px] h-[18px] rounded-full bg-[#B71C1C] text-white text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                i
+              </span>
+              <p className="text-[12px] italic text-gray-800 leading-snug">
+                Pastikan rekening yang dimasukkan merupakan rekening dari{" "}
+                {recipientType || "penerima santunan"} diatas.
+              </p>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -2240,18 +2480,42 @@ function KlaimPolisContent() {
 
       {bankModalState === "confirm" && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
-          <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-            <h3 className="text-[16.5px] font-bold text-gray-900 mb-2">
+          <div className="w-full max-w-[330px] bg-white rounded-3xl px-6 pt-8 pb-6 text-center shadow-xl">
+            <div
+              className="mx-auto w-[60px] h-[60px] rounded-full p-[3px] flex items-center justify-center mb-5"
+              style={{
+                background:
+                  "linear-gradient(135deg, #F5A623 0%, #E94B72 100%)",
+              }}
+            >
+              <div className="w-full h-full rounded-full bg-white flex items-center justify-center">
+                <span
+                  className="text-[36px] font-bold leading-none"
+                  style={{
+                    background:
+                      "linear-gradient(135deg, #F5A623 0%, #E94B72 100%)",
+                    WebkitBackgroundClip: "text",
+                    WebkitTextFillColor: "transparent",
+                  }}
+                >
+                  i
+                </span>
+              </div>
+            </div>
+            <h3 className="text-[16.5px] font-bold text-gray-900 mb-2.5">
               Konfirmasi
             </h3>
-            <p className="text-[12.5px] text-gray-700 mb-6">
+            <p className="text-[12.5px] text-gray-800 leading-relaxed">
+              Pastikan data rekening penerima santunan sudah benar.
+            </p>
+            <p className="text-[12.5px] text-gray-800 leading-relaxed mt-3 mb-6">
               Lanjut kirim Pengajuan Klaim?
             </p>
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
                 onClick={() => setBankModalState("none")}
-                className="h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold cursor-pointer"
+                className="h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold text-[13.5px] cursor-pointer"
               >
                 Kembali
               </button>
@@ -2259,7 +2523,7 @@ function KlaimPolisContent() {
                 type="button"
                 disabled={submitting}
                 onClick={handleSubmitClaimToDb}
-                className="h-[42px] rounded-xl bg-[#F5A623] text-white font-semibold cursor-pointer"
+                className="h-[42px] rounded-xl bg-[#F5A623] text-white font-semibold text-[13.5px] cursor-pointer disabled:opacity-60"
               >
                 {submitting ? "Mengirim..." : "Kirim"}
               </button>
@@ -2270,14 +2534,40 @@ function KlaimPolisContent() {
 
       {bankModalState === "success" && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
-          <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
+          <div className="w-full max-w-[330px] bg-white rounded-3xl px-6 pt-8 pb-6 text-center shadow-xl">
+            <div
+              className="mx-auto w-[60px] h-[60px] rounded-full p-[3px] flex items-center justify-center mb-5"
+              style={{
+                background:
+                  "linear-gradient(135deg, #F5A623 0%, #E94B72 100%)",
+              }}
+            >
+              <div className="w-full h-full rounded-full bg-white flex items-center justify-center">
+                <Check size={30} strokeWidth={3} className="text-[#E94B72]" />
+              </div>
+            </div>
             <h3 className="text-[16.5px] font-bold text-gray-900 mb-2.5">
               Pengajuan Klaim Terkirim
             </h3>
+            <p className="text-[12.5px] text-gray-800 leading-relaxed">
+              Mohon untuk segera mengirimkan Dokumen Asli ke alamat kantor{" "}
+              {selectedPolicy?.provider || "provider asuransi"} :
+            </p>
+            {selectedPolicy?.providerContact?.address?.trim() ? (
+              <p className="text-[12.5px] font-bold text-gray-900 leading-relaxed mt-2">
+                {selectedPolicy.providerContact.address.trim()}
+              </p>
+            ) : (
+              <p className="text-[12px] text-gray-600 leading-relaxed mt-2">
+                Silakan hubungi kantor{" "}
+                {selectedPolicy?.provider || "provider asuransi"} untuk
+                konfirmasi alamat pengiriman dokumen asli.
+              </p>
+            )}
             <button
               type="button"
               onClick={() => router.push("/klaim/status")}
-              className="mt-4 px-6 h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold cursor-pointer"
+              className="mt-6 px-6 h-[42px] rounded-xl bg-[#FFF4E0] text-[#F5A623] font-semibold text-[13.5px] cursor-pointer"
             >
               Lihat Klaim Saya
             </button>

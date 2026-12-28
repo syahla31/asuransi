@@ -210,6 +210,53 @@ export interface StorageUploadResult {
   size: number;
 }
 
+export function sanitizeReadableStorageSegment(raw: string): string {
+  const cleaned = (raw || '')
+    .replace(/[\x00-\x1f\x7f\\/:*?"<>|;#%]/g, ' ')
+    .replace(/\.{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[. ]+|[. ]+$/g, '');
+  return cleaned.slice(0, 120).replace(/^[. ]+|[. ]+$/g, '');
+}
+
+export function generateDraftClaimCode(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  let rand = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const buf = new Uint8Array(3);
+    crypto.getRandomValues(buf);
+    rand = Array.from(buf)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .toUpperCase();
+  } else {
+    rand = Math.random().toString(16).slice(2, 8).toUpperCase().padEnd(6, '0');
+  }
+  return `CLM-${y}${m}${d}-${rand}`;
+}
+
+export function buildClaimStorageFolder(params: {
+  policyNumber?: string;
+  holderName?: string;
+  claimCode?: string;
+  bucket: 'documents' | 'revisions' | 'proof';
+}): string {
+  const pol = sanitizeReadableStorageSegment(params.policyNumber || '');
+  const holder = sanitizeReadableStorageSegment(params.holderName || '');
+  const claim = sanitizeReadableStorageSegment(params.claimCode || '');
+
+  const polHolder =
+    pol && holder ? `${pol} - ${holder}` : pol || holder || '';
+  if (!polHolder || !claim) {
+    return 'claims/documents';
+  }
+  return `claims/${polHolder}/${claim}/${params.bucket}`;
+}
+
 export async function uploadParticipantClaimDocument(params: {
   file: File | Blob;
   fileName: string;

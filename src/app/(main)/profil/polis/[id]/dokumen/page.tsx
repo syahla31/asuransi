@@ -125,12 +125,31 @@ function DokumenPolisContent() {
 
       const blob = await res.blob();
       const disposition = res.headers.get('Content-Disposition') || '';
-      const match = disposition.match(/filename="?([^";]+)"?/i);
-      const safePol = (policy.policyNumber || policy.id).replace(
-        /[^a-zA-Z0-9_-]/g,
-        '-'
-      );
-      const filename = match?.[1] || `Polis-${safePol}.pdf`;
+      const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+      let filename = '';
+      if (utf8Match?.[1]) {
+        try {
+          filename = decodeURIComponent(utf8Match[1].trim());
+        } catch {
+          filename = utf8Match[1].trim();
+        }
+      }
+      if (!filename) {
+        const plainMatch = disposition.match(/filename\s*=\s*"?([^";\r\n]+)"?/i);
+        filename = plainMatch?.[1]?.trim() || '';
+      }
+      if (!filename) {
+        const sanitize = (raw: string) =>
+          raw
+            .replace(/[\x00-\x1f\x7f\\/:*?"<>|;]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .replace(/[. ]+$/, '');
+        const pol = sanitize(policy.policyNumber || policy.id || 'Dokumen Polis');
+        const name = sanitize(policy.insured?.name || '');
+        const base = name ? `${pol} - ${name}` : pol;
+        filename = base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
+      }
 
       const blobUrl = URL.createObjectURL(blob);
       const link = document.createElement('a');

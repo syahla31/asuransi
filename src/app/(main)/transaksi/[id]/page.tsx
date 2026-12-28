@@ -4,7 +4,7 @@ import React, { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, ChevronUp, ChevronDown } from 'lucide-react';
-import { getParticipantToken } from '@/lib/api';
+import { getParticipantToken, notifyParticipantUnauthorized } from '@/lib/api';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL;
 
@@ -25,6 +25,9 @@ interface TransactionDetail {
   totalPayment: number;
   paymentMethod: string;
   status: TransactionStatus;
+  rawStatus?: string;
+  isExpired?: boolean;
+  expiredAt?: string;
   dueDate: string;
   vaNumber?: string;
   qrisPayload?: string;
@@ -68,7 +71,13 @@ function DetailTransaksiContent() {
       headers: { Authorization: `Bearer ${token}` },
       cache: 'no-store',
     })
-      .then((res) => (res.ok ? res.json() : Promise.reject()))
+      .then((res) => {
+        if (res.status === 401) {
+          notifyParticipantUnauthorized('session_expired', token);
+          return Promise.reject();
+        }
+        return res.ok ? res.json() : Promise.reject();
+      })
       .then((payload) => {
         if (!active) return;
         const data: TransactionDetail | null = payload?.data || null;
@@ -196,6 +205,11 @@ function DetailTransaksiContent() {
   }
 
   const shortCategory = trx.category.replace('Asuransi ', '');
+  const isExpiredView =
+    Boolean(trx.isExpired) ||
+    /^expired|kedaluwarsa$/i.test(trx.rawStatus || '');
+  const effectiveStatus: TransactionStatus =
+    status === 'belum_bayar' && isExpiredView ? 'dibatalkan' : status;
 
   return (
     <div className="min-h-dvh bg-[#F7F7F7] flex flex-col">
@@ -214,20 +228,22 @@ function DetailTransaksiContent() {
 
       <div className="flex-1 max-w-3xl w-full mx-auto px-4 md:px-6 py-4 space-y-3.5">
         <div className="bg-white rounded-2xl overflow-hidden shadow-2xs border border-gray-100">
-          {status === 'belum_bayar' && (
+          {effectiveStatus === 'belum_bayar' && (
             <div className="bg-[#F5A623] text-white px-4 py-3.5">
               <p className="text-[11.5px] text-white/95">Selesaikan Pembayaran Sebelum</p>
               <p className="text-[14px] font-bold mt-0.5">{trx.dueDate}</p>
             </div>
           )}
-          {status === 'berhasil' && (
+          {effectiveStatus === 'berhasil' && (
             <div className="bg-[#2E7D32] text-white px-4 py-3.5">
               <p className="text-[14px] font-bold">Transaksi Berhasil</p>
             </div>
           )}
-          {status === 'dibatalkan' && (
+          {effectiveStatus === 'dibatalkan' && (
             <div className="bg-[#C62828] text-white px-4 py-3.5">
-              <p className="text-[14px] font-bold">Transaksi Dibatalkan</p>
+              <p className="text-[14px] font-bold">
+                {isExpiredView ? 'Transaksi Kedaluwarsa' : 'Transaksi Dibatalkan'}
+              </p>
             </div>
           )}
 
@@ -237,7 +253,7 @@ function DetailTransaksiContent() {
               <p className="text-[12.5px] text-gray-700 mt-0.5">{trx.paymentMethod}</p>
             </div>
 
-            {status === 'belum_bayar' && (
+            {effectiveStatus === 'belum_bayar' && !isExpiredView && (
               <button
                 type="button"
                 onClick={() => setShowQrisScreen(true)}
@@ -353,23 +369,27 @@ function DetailTransaksiContent() {
                 <span className="text-gray-600">Waktu Transaksi</span>
                 <span className="font-semibold text-gray-900">{trx.transactionTime}</span>
               </div>
-              {status === 'berhasil' && (
+              {effectiveStatus === 'berhasil' && (
                 <div className="flex justify-between gap-4">
                   <span className="text-gray-600">Waktu Pembayaran</span>
                   <span className="font-semibold text-gray-900">{trx.paymentTime || '-'}</span>
                 </div>
               )}
-              {status === 'dibatalkan' && (
+              {effectiveStatus === 'dibatalkan' && (
                 <div className="flex justify-between gap-4">
-                  <span className="text-gray-600">Waktu Pembatalan</span>
-                  <span className="font-semibold text-gray-900">{trx.cancelTime || '-'}</span>
+                  <span className="text-gray-600">
+                    {isExpiredView ? 'Waktu Kedaluwarsa' : 'Waktu Pembatalan'}
+                  </span>
+                  <span className="font-semibold text-gray-900">
+                    {trx.cancelTime || trx.expiredAt || '-'}
+                  </span>
                 </div>
               )}
             </div>
           )}
         </div>
 
-        {status === 'belum_bayar' && (
+        {effectiveStatus === 'belum_bayar' && !isExpiredView && (
           <div className="pt-4 pb-6">
             <button
               type="button"
@@ -381,7 +401,7 @@ function DetailTransaksiContent() {
           </div>
         )}
 
-        {status === 'berhasil' && trx.policyId && (
+        {effectiveStatus === 'berhasil' && trx.policyId && (
           <div className="pt-4 pb-6">
             <Link
               href={`/profil/polis/${trx.policyId}`}

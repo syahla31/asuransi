@@ -41,6 +41,7 @@ interface PolicyDetail {
   price: number;
   validUntil: string;
   status: string;
+  rawStatus?: string;
   claimEligibility?: PolicyClaimEligibility;
   transaction?: {
     number?: string;
@@ -347,31 +348,49 @@ function DetailPolisStatusContent() {
             </>
           )}
 
-        {policy.status.toLowerCase() === 'menunggu pembayaran' && (
-          <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-3.5">
-            <button
-              type="button"
-              onClick={() => setShowPaymentSheet(true)}
-              className="w-full bg-[#FCEBF3] rounded-xl px-4 py-3 flex items-center justify-between text-left cursor-pointer"
-            >
-              <div>
-                <p className="text-[12px] font-bold text-gray-900">Bayar dengan</p>
-                <p className="text-[12px] text-gray-700 mt-0.5">{paymentMethod}</p>
-              </div>
-              <span className="w-8 h-8 rounded-lg bg-[#D81B60] text-white flex items-center justify-center">
-                <ChevronRight size={18} />
-              </span>
-            </button>
+        {(() => {
+          const polStatusLower = (policy.status || '').toLowerCase();
+          const rawPolStatusLower = (policy.rawStatus || '').toLowerCase();
+          const trxStatusLower = (trx.status || '').toLowerCase();
+          const isTrxClosed =
+            trxStatusLower.includes('expired') ||
+            trxStatusLower.includes('cancel') ||
+            trxStatusLower.includes('batal') ||
+            trxStatusLower.includes('fail') ||
+            trxStatusLower.includes('gagal') ||
+            trxStatusLower.includes('kedaluwarsa');
+          const isPolClosed =
+            rawPolStatusLower.includes('expired') ||
+            rawPolStatusLower.includes('cancel');
+          const canShowPay =
+            polStatusLower === 'menunggu pembayaran' && !isTrxClosed && !isPolClosed;
+          if (!canShowPay) return null;
+          return (
+            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-3.5">
+              <button
+                type="button"
+                onClick={() => setShowPaymentSheet(true)}
+                className="w-full bg-[#FCEBF3] rounded-xl px-4 py-3 flex items-center justify-between text-left cursor-pointer"
+              >
+                <div>
+                  <p className="text-[12px] font-bold text-gray-900">Bayar dengan</p>
+                  <p className="text-[12px] text-gray-700 mt-0.5">{paymentMethod}</p>
+                </div>
+                <span className="w-8 h-8 rounded-lg bg-[#D81B60] text-white flex items-center justify-center">
+                  <ChevronRight size={18} />
+                </span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setShowPaymentPage(true)}
-              className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
-            >
-              Bayar Sekarang
-            </button>
-          </div>
-        )}
+              <button
+                type="button"
+                onClick={() => setShowPaymentPage(true)}
+                className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
+              >
+                Bayar Sekarang
+              </button>
+            </div>
+          );
+        })()}
       </div>
 
       {showPaymentSheet && (

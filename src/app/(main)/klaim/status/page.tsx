@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildClaimStorageFolder,
   getParticipantToken,
   notifyParticipantUnauthorized,
   uploadParticipantClaimDocument,
@@ -30,6 +31,7 @@ type ClaimTab = 'diproses' | 'selesai' | 'batal';
 interface ClaimRecord {
   id: string;
   policyId?: string;
+  policyNumber?: string;
   tab: ClaimTab;
   claimNumber: string;
   productName: string;
@@ -463,11 +465,18 @@ function TrackingStatusKlaimContent() {
         revisedFile ||
         dataUrlToUploadFile(revisedPreview || '', docLabel);
 
+      const revisionFolder = buildClaimStorageFolder({
+        policyNumber: selectedClaim.policyNumber,
+        holderName: selectedClaim.insuredName,
+        claimCode: selectedClaim.claimNumber,
+        bucket: 'revisions',
+      });
+
       const uploaded = await uploadParticipantClaimDocument({
         file: fileToUpload,
         fileName: fileToUpload.name || `${docLabel}.jpg`,
         label: docLabel,
-        folder: 'claims/documents',
+        folder: revisionFolder,
       });
 
       if (!uploaded?.object_key) {

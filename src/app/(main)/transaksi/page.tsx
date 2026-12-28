@@ -22,6 +22,9 @@ interface TransactionItem {
   totalPayment: number;
   paymentMethod: string;
   status: TransactionStatus;
+  rawStatus?: string;
+  isExpired?: boolean;
+  expiredAt?: string;
   dueDate: string;
   transactionTime: string;
   paymentTime?: string;
@@ -321,7 +324,7 @@ export default function RiwayatTransaksiPage() {
                   </div>
                 </Link>
 
-                {trx.status === 'belum_bayar' && (
+                {trx.status === 'belum_bayar' && !trx.isExpired && (
                   <div className="pt-3 flex items-center justify-between gap-3">
                     <div>
                       <p className="text-[11px] text-gray-400">Bayar Sebelum:</p>
@@ -349,7 +352,7 @@ export default function RiwayatTransaksiPage() {
                   </div>
                 )}
 
-                {trx.status === 'dibatalkan' && (
+                {(trx.status === 'dibatalkan' || trx.isExpired) && (
                   <div className="pt-3 flex justify-end">
                     <Link
                       href={`/transaksi/${trx.id}`}
