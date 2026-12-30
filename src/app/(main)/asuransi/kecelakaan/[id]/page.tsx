@@ -36,6 +36,8 @@ interface AccidentProductDetail {
   description?: string;
   terms?: string[];
   exclusions?: string[];
+  claimTerms?: string[];
+  claimTermsText?: string;
   plans: AccidentPlanItem[];
 }
 
@@ -97,6 +99,8 @@ function DetailProdukKecelakaanContent() {
         benefits,
         terms: product.terms || [],
         exclusions: product.exclusions || [],
+        claimTerms: product.claimTerms || [],
+        claimTermsText: product.claimTermsText || '',
       }
     : null;
 

@@ -3,7 +3,16 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, ChevronDown, ChevronUp, ChevronRight, X } from 'lucide-react';
-import { getParticipantToken, notifyParticipantUnauthorized } from '@/lib/api';
+import {
+  fetchLegalContentBySlug,
+  getParticipantToken,
+  notifyParticipantUnauthorized,
+} from '@/lib/api';
+import {
+  extractGuideSteps,
+  hasVisibleGuideText,
+  sanitizeGuideHtml,
+} from '@/lib/claimGuide';
 
 const API_BASE = (
   process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
@@ -18,6 +27,27 @@ interface BenefitItem {
 interface ExclusionGroupItem {
   title?: string;
   items?: string[];
+}
+
+interface VehicleSnapshot {
+  vehicle_type?: string;
+  brand?: string;
+  model?: string;
+  variant?: string;
+  year?: string;
+  plate_number?: string;
+  chassis_number?: string;
+  engine_number?: string;
+  usage_type?: string;
+  condition_label?: string;
+}
+
+interface ExtensionSnapshotItem {
+  id?: string;
+  extension_name?: string;
+  selected_limit?: string;
+  insured_count?: number;
+  additional_premium?: number;
 }
 
 interface PolicyDetailDoc {
@@ -40,6 +70,7 @@ interface PolicyDetailDoc {
   validUntil: string;
   orderDate?: string;
   status: string;
+  rawStatus?: string;
   paymentBypassed?: boolean;
   description?: string;
   insured?: {
@@ -47,19 +78,76 @@ interface PolicyDetailDoc {
     nik?: string;
     phone?: string;
     email?: string;
+    birthDate?: string;
+    gender?: string;
     address?: string;
   };
+  vehicle?: VehicleSnapshot | null;
+  extensions?: ExtensionSnapshotItem[] | null;
   beneficiary?: {
     full_name?: string;
     relationship?: string;
   };
+  transaction?: {
+    transactionTime?: string;
+  };
   benefits?: BenefitItem[];
   terms?: string[];
   exclusions?: Array<string | ExclusionGroupItem>;
+  claimTerms?: string[];
+  claimTermsText?: string;
 }
 
 function formatRupiah(amount: number): string {
   return 'Rp ' + Math.round(amount || 0).toLocaleString('id-ID');
+}
+
+function cleanDisplayText(raw: string | undefined | null): string {
+  return String(raw || '').replace(/\s+/g, ' ').trim();
+}
+
+function formatPeriodDisplay(raw: string | undefined | null): string {
+  const cleaned = cleanDisplayText(raw);
+  if (!cleaned) return '-';
+  return cleaned.replace(/\b(\w)/g, (ch) => ch.toUpperCase());
+}
+
+function formatCoverageDisplay(raw: string | undefined | null): string {
+  const cleaned = cleanDisplayText(raw);
+  if (!cleaned) return '-';
+  const lower = cleaned.toLowerCase();
+  if (lower.includes('total lost') || lower === 'tlo') {
+    return 'Total Lost Only (TLO)';
+  }
+  if (lower === 'comprehensive' || lower === 'all risk') {
+    return 'Comprehensive';
+  }
+  return cleaned;
+}
+
+function formatAddressReadable(raw: string | undefined | null): string {
+  const cleaned = cleanDisplayText(raw);
+  if (!cleaned) return '-';
+  return cleaned
+    .split(',')
+    .map((p) => cleanDisplayText(p))
+    .filter(Boolean)
+    .join(', ');
+}
+
+function formatValidUntilDisplay(pol: PolicyDetailDoc): string {
+  const rawSt = (pol.rawStatus || '').toUpperCase().trim();
+  const dispSt = (pol.status || '').toLowerCase().trim();
+  if (
+    rawSt === 'SUBMITTED' ||
+    rawSt === 'REVIEW' ||
+    rawSt === 'IN_REVIEW' ||
+    rawSt === 'PENDING_REVIEW' ||
+    dispSt === 'permohonan asuransi'
+  ) {
+    return '-';
+  }
+  return cleanDisplayText(pol.validUntil) || '-';
 }
 
 function DokumenPolisContent() {
@@ -71,13 +159,46 @@ function DokumenPolisContent() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'data' | 'manfaat' | 'klaim'>('data');
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
-    perluasan: false,
-    tertanggung: false,
+    info: true,
+    perluasan: true,
+    tertanggung: true,
+    kendaraan: true,
     ahliWaris: false,
   });
   const [showExclusions, setShowExclusions] = useState(false);
+
+  const openExclusionsView = () => {
+    setShowExclusions(true);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+  };
+
+  const closeExclusionsView = () => {
+    setShowExclusions(false);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+  };
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadError, setDownloadError] = useState('');
+  const [globalClaimGuideHtml, setGlobalClaimGuideHtml] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetchLegalContentBySlug('claim-guide')
+      .then((res) => {
+        if (!active) return;
+        const cleaned = sanitizeGuideHtml(res?.content_body || '');
+        setGlobalClaimGuideHtml(hasVisibleGuideText(cleaned) ? cleaned : '');
+      })
+      .catch(() => {
+        if (active) setGlobalClaimGuideHtml('');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleDownloadPolicyPdf = async () => {
     if (!policy || downloadingPdf) return;
@@ -170,7 +291,27 @@ function DokumenPolisContent() {
     }
   };
 
+  const resetDocumentViewState = () => {
+    setActiveTab('data');
+    setOpenSections({
+      info: true,
+      perluasan: true,
+      tertanggung: true,
+      kendaraan: true,
+      ahliWaris: false,
+    });
+    setShowExclusions(false);
+    setDownloadError('');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+  };
+
   useEffect(() => {
+    // React <Activity> (cacheComponents: true) re-runs effect setup on revisit
+    // and cleanup on hide, so resetting here handles in-app back, browser back, and <Link> re-entry.
+    resetDocumentViewState();
+
     let active = true;
     const token = getParticipantToken();
     if (!token || !API_BASE || !policyId) {
@@ -198,6 +339,9 @@ function DokumenPolisContent() {
 
     return () => {
       active = false;
+      setShowExclusions(false);
+      setActiveTab('data');
+      setDownloadError('');
     };
   }, [policyId]);
 
@@ -239,7 +383,7 @@ function DokumenPolisContent() {
   };
 
   const statusInfo = getStatusDisplay();
-  const shortCategory = policy.category.replace('Asuransi ', '');
+  const shortCategory = policy.category.replace(/^asuransi\s+/i, '');
   const benefits = Array.isArray(policy.benefits) ? policy.benefits : [];
   const rawExclusions = Array.isArray(policy.exclusions) ? policy.exclusions : [];
 
@@ -258,12 +402,12 @@ function DokumenPolisContent() {
 
   if (showExclusions) {
     return (
-      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col pb-10">
-        <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col pb-12">
+        <header className="bg-white border-b border-gray-100 sticky top-0 z-40">
           <div className="max-w-3xl mx-auto px-4 md:px-6 h-14 flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setShowExclusions(false)}
+              onClick={closeExclusionsView}
               aria-label="Kembali dari Pengecualian"
               className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
             >
@@ -273,15 +417,15 @@ function DokumenPolisContent() {
           </div>
         </header>
 
-        <div className="bg-white border-b border-gray-100">
+        <div className="bg-white border-b border-gray-100 relative z-20">
           <div className="max-w-3xl mx-auto px-4 md:px-6 py-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
               <div className="w-12 h-9 rounded-lg bg-gray-50 border border-gray-100 flex items-center justify-center p-1 shrink-0">
                 {policy.providerLogo ? (
                   <img
                     src={policy.providerLogo}
-                    alt={policy.productName}
-                    className="max-h-7 object-contain"
+                    alt={cleanDisplayText(policy.productName)}
+                    className="max-h-7 max-w-full object-contain"
                   />
                 ) : (
                   <span className="text-[11px] font-extrabold text-[#0284C7]">
@@ -289,22 +433,22 @@ function DokumenPolisContent() {
                   </span>
                 )}
               </div>
-              <span className="text-[14px] font-bold text-gray-900 truncate">
-                {policy.productName}
+              <span className="text-[14px] font-bold text-gray-900 leading-snug break-words">
+                {cleanDisplayText(policy.productName)}
               </span>
             </div>
 
             <div className="text-right shrink-0">
               <p className="text-[11px] text-gray-500">Periode Perlindungan</p>
-              <p className="text-[13.5px] font-bold text-gray-900">
-                {policy.period}
+              <p className="text-[13.5px] font-bold text-gray-900 whitespace-nowrap">
+                {formatPeriodDisplay(policy.period)}
               </p>
             </div>
           </div>
         </div>
 
         <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-4">
-          <div className="bg-white rounded-2xl p-4 border border-gray-100 shadow-2xs">
+          <div className="bg-white rounded-2xl p-4 md:p-5 border border-gray-100 shadow-2xs">
             <h2 className="text-[14px] font-bold text-gray-900 pb-3 border-b border-gray-100">
               Pengecualian
             </h2>
@@ -312,19 +456,19 @@ function DokumenPolisContent() {
             {exclusionGroups.length > 0 ? (
               <div className="pt-4 space-y-5">
                 {exclusionGroups.map((group, idx) => (
-                  <div key={idx} className="space-y-2.5">
-                    <div className="flex items-center gap-2.5">
-                      <span className="w-6 h-6 rounded-full bg-[#FCEBF3] text-[#D81B60] text-[12px] font-bold flex items-center justify-center shrink-0">
+                  <div key={idx} className="space-y-2">
+                    <div className="flex items-start gap-2.5">
+                      <span className="w-6 h-6 mt-0.5 rounded-full bg-[#FCEBF3] text-[#D81B60] text-[12px] font-bold flex items-center justify-center shrink-0">
                         {idx + 1}
                       </span>
-                      <h3 className="text-[13.5px] font-bold text-gray-900">
-                        {group.title || `Ketentuan ${idx + 1}`}
+                      <h3 className="text-[13.5px] font-bold text-gray-900 leading-snug min-w-0 flex-1 break-words">
+                        {cleanDisplayText(group.title) || `Ketentuan ${idx + 1}`}
                       </h3>
                     </div>
 
-                    <div className="pl-8.5 space-y-2.5 text-[12.5px] text-gray-800 leading-relaxed">
+                    <div className="pl-9 space-y-2 text-[12.5px] text-gray-800 leading-relaxed break-words">
                       {(group.items || []).map((line, lineIdx) => (
-                        <p key={lineIdx}>{line}</p>
+                        <p key={lineIdx}>{cleanDisplayText(line)}</p>
                       ))}
                     </div>
                   </div>
@@ -347,7 +491,10 @@ function DokumenPolisContent() {
         <div className="max-w-3xl mx-auto px-4 md:px-6 h-14 flex items-center gap-3">
           <button
             type="button"
-            onClick={() => router.back()}
+            onClick={() => {
+              resetDocumentViewState();
+              router.back();
+            }}
             className="p-1 -ml-1 text-gray-800 hover:opacity-75 cursor-pointer"
           >
             <ArrowLeft size={20} />
@@ -365,8 +512,8 @@ function DokumenPolisContent() {
             {policy.providerLogo ? (
               <img
                 src={policy.providerLogo}
-                alt={policy.productName}
-                className="max-h-9 object-contain"
+                alt={cleanDisplayText(policy.productName)}
+                className="max-h-8 max-w-full object-contain"
               />
             ) : (
               <span className="text-[11px] font-extrabold text-[#0284C7]">
@@ -374,11 +521,15 @@ function DokumenPolisContent() {
               </span>
             )}
           </div>
-          <div>
-            <h2 className="text-[15.5px] font-bold">{policy.productName}</h2>
-            <p className="text-[12px] text-white/95 mt-0.5">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-[15.5px] font-bold leading-snug break-words">
+              {cleanDisplayText(policy.productName)}
+            </h2>
+            <p className="text-[12px] text-white/95 mt-0.5 whitespace-nowrap">
               Periode Perlindungan :{' '}
-              <span className="font-bold">{policy.period}</span>
+              <span className="font-bold">
+                {formatPeriodDisplay(policy.period)}
+              </span>
             </p>
           </div>
         </div>
@@ -394,7 +545,10 @@ function DokumenPolisContent() {
               <button
                 key={t.key}
                 type="button"
-                onClick={() => setActiveTab(t.key as 'data' | 'manfaat' | 'klaim')}
+                onClick={() => {
+                  setShowExclusions(false);
+                  setActiveTab(t.key as 'data' | 'manfaat' | 'klaim');
+                }}
                 className={`py-2.5 px-3 rounded-full text-[12.5px] font-semibold text-center transition-all cursor-pointer ${
                   isActive
                     ? 'bg-[#D81B60] text-white shadow-xs'
@@ -409,58 +563,112 @@ function DokumenPolisContent() {
 
         {activeTab === 'data' && (
           <div className="space-y-3">
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
-              <h3 className="text-[13.5px] font-bold text-gray-900 pb-3 border-b border-gray-100">
-                Informasi Polis
-              </h3>
-              <div className="pt-3.5 space-y-2.5 text-[12.5px]">
-                <Row label="Nomor Polis" value={policy.policyNumber || '-'} />
-                <Row label="Nama Produk" value={policy.productName} />
-                <Row label="Provider" value={policy.provider || '-'} />
-                <Row label="Kategori Asuransi" value={shortCategory} />
-                <Row label="Jenis Pertanggungan" value={policy.coverageType || '-'} />
-                <Row label="Periode Perlindungan" value={policy.period} />
-                {policy.orderDate && (
-                  <Row label="Tanggal Pemesanan" value={policy.orderDate} />
-                )}
-                <Row label="Premi" value={formatRupiah(policy.price)} />
-                {policy.tab !== 'diajukan' && (
-                  <Row label="Tanggal Berakhir Polis" value={policy.validUntil} />
-                )}
-                <div className="flex items-start justify-between gap-4">
-                  <span className="text-gray-500">Status Polis</span>
-                  <span className={`font-semibold ${statusInfo.color}`}>
-                    {statusInfo.text}
-                    {policy.paymentBypassed ? ' (Simulasi / Dev)' : ''}
-                  </span>
-                </div>
+            <AccordionCard
+              title="Informasi Polis"
+              isOpen={!!openSections.info}
+              onToggle={() => toggleSection('info')}
+            >
+              <Row label="Nomor Polis" value={cleanDisplayText(policy.policyNumber) || '-'} />
+              <Row label="Nama Produk" value={cleanDisplayText(policy.productName) || '-'} />
+              <Row label="Provider" value={cleanDisplayText(policy.provider) || '-'} />
+              <Row label="Kategori Asuransi" value={cleanDisplayText(shortCategory) || '-'} />
+              <Row label="Jenis Pertanggungan" value={formatCoverageDisplay(policy.coverageType)} />
+              <Row label="Periode Perlindungan" value={formatPeriodDisplay(policy.period)} />
+              {(policy.orderDate || policy.transaction?.transactionTime) && (
+                <Row
+                  label="Tanggal Pemesanan"
+                  value={cleanDisplayText(policy.orderDate || policy.transaction?.transactionTime)}
+                />
+              )}
+              <Row label="Premi" value={formatRupiah(policy.price)} />
+              <Row label="Berlaku Sampai" value={formatValidUntilDisplay(policy)} />
+              <div className="flex items-start justify-between gap-4">
+                <span className="text-gray-500 shrink-0">Status Polis</span>
+                <span className={`font-semibold text-right ${statusInfo.color}`}>
+                  {statusInfo.text}
+                  {policy.paymentBypassed ? ' (Simulasi / Dev)' : ''}
+                </span>
               </div>
-            </div>
+            </AccordionCard>
+
+            {Array.isArray(policy.extensions) && policy.extensions.length > 0 && (
+              <AccordionCard
+                title="Perluasan Jaminan Asuransi"
+                isOpen={!!openSections.perluasan}
+                onToggle={() => toggleSection('perluasan')}
+              >
+                <div className="space-y-2">
+                  {policy.extensions.map((ext, idx) => (
+                    <div
+                      key={ext.id || idx}
+                      className="flex items-start justify-between gap-3"
+                    >
+                      <span className="text-gray-800 font-medium leading-snug">
+                        {cleanDisplayText(ext.extension_name) || '-'}
+                      </span>
+                      {ext.selected_limit && (
+                        <span className="text-gray-600 text-[12px] shrink-0 text-right">
+                          {cleanDisplayText(ext.selected_limit)}
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </AccordionCard>
+            )}
 
             {policy.insured && (
               <AccordionCard
                 title="Data Tertanggung"
-                isOpen={openSections.tertanggung}
+                isOpen={!!openSections.tertanggung}
                 onToggle={() => toggleSection('tertanggung')}
               >
-                <Row label="Nama Tertanggung" value={policy.insured.name || '-'} />
-                <Row label="NIK" value={policy.insured.nik || '-'} />
-                <Row label="Nomor Telepon" value={policy.insured.phone || '-'} />
-                <Row label="Email" value={policy.insured.email || '-'} />
-                <Row label="Alamat tempat tinggal" value={policy.insured.address || '-'} />
+                <Row label="Nama Tertanggung" value={cleanDisplayText(policy.insured.name) || '-'} />
+                <Row label="NIK" value={cleanDisplayText(policy.insured.nik) || '-'} />
+                <Row label="Nomor Telepon" value={cleanDisplayText(policy.insured.phone) || '-'} />
+                <Row label="Email" value={cleanDisplayText(policy.insured.email) || '-'} />
+                {policy.insured.birthDate && (
+                  <Row label="Tanggal Lahir" value={cleanDisplayText(policy.insured.birthDate)} />
+                )}
+                {policy.insured.gender && (
+                  <Row label="Jenis Kelamin" value={cleanDisplayText(policy.insured.gender)} />
+                )}
+                <Row
+                  label="Alamat tempat tinggal"
+                  value={formatAddressReadable(policy.insured.address)}
+                />
+              </AccordionCard>
+            )}
+
+            {policy.vehicle && (
+              <AccordionCard
+                title="Data Kendaraan"
+                isOpen={!!openSections.kendaraan}
+                onToggle={() => toggleSection('kendaraan')}
+              >
+                <Row label="Jenis Kendaraan" value={cleanDisplayText(policy.vehicle.vehicle_type) || '-'} />
+                <Row label="Merk Kendaraan" value={cleanDisplayText(policy.vehicle.brand) || '-'} />
+                <Row label="Model Kendaraan" value={cleanDisplayText(policy.vehicle.model) || '-'} />
+                <Row label="Tipe Kendaraan" value={cleanDisplayText(policy.vehicle.variant) || '-'} />
+                <Row label="Tahun Kendaraan" value={cleanDisplayText(policy.vehicle.year) || '-'} />
+                <Row label="Plat Nomor" value={cleanDisplayText(policy.vehicle.plate_number) || '-'} />
+                <Row label="Nomor Rangka" value={cleanDisplayText(policy.vehicle.chassis_number) || '-'} />
+                <Row label="Nomor Mesin" value={cleanDisplayText(policy.vehicle.engine_number) || '-'} />
+                <Row label="Jenis Penggunaan" value={cleanDisplayText(policy.vehicle.usage_type) || '-'} />
+                <Row label="Kondisi Kendaraan" value={cleanDisplayText(policy.vehicle.condition_label) || '-'} />
               </AccordionCard>
             )}
 
             {policy.beneficiary && (
               <AccordionCard
                 title="Data Ahli Waris"
-                isOpen={openSections.ahliWaris}
+                isOpen={!!openSections.ahliWaris}
                 onToggle={() => toggleSection('ahliWaris')}
               >
-                <Row label="Nama Ahli Waris" value={policy.beneficiary.full_name || '-'} />
+                <Row label="Nama Ahli Waris" value={cleanDisplayText(policy.beneficiary.full_name) || '-'} />
                 <Row
                   label="Hubungan dengan Tertanggung"
-                  value={policy.beneficiary.relationship || '-'}
+                  value={cleanDisplayText(policy.beneficiary.relationship) || '-'}
                 />
               </AccordionCard>
             )}
@@ -468,11 +676,11 @@ function DokumenPolisContent() {
         )}
 
         {activeTab === 'manfaat' && (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <div className="bg-white rounded-2xl overflow-hidden shadow-2xs border border-gray-100">
-              <div className="bg-[#D81B60] text-white px-4 py-2.5 text-[12.5px] font-semibold flex items-center justify-between">
+              <div className="bg-[#D81B60] text-white px-4 py-3 text-[12.5px] font-semibold flex items-center justify-between gap-4">
                 <span>Risiko yang dijamin</span>
-                <span>Santunan</span>
+                <span className="shrink-0">Santunan</span>
               </div>
               <div className="divide-y divide-gray-100 px-4">
                 {benefits.length > 0 ? (
@@ -481,17 +689,17 @@ function DokumenPolisContent() {
                       key={idx}
                       className="py-3 flex items-start justify-between gap-4 text-[12px]"
                     >
-                      <span className="text-gray-700 leading-relaxed">
-                        {b.risk || 'Perlindungan'}
+                      <span className="text-gray-700 leading-relaxed min-w-0 flex-1 break-words">
+                        {cleanDisplayText(b.risk) || 'Perlindungan'}
                       </span>
-                      <span className="font-bold text-gray-900 shrink-0">
-                        {b.coverage || b.compensation || 'Terjamin'}
+                      <span className="font-bold text-gray-900 shrink-0 text-right tabular-nums">
+                        {cleanDisplayText(b.coverage || b.compensation) || 'Terjamin'}
                       </span>
                     </div>
                   ))
                 ) : (
-                  <div className="py-4 text-[12.5px] text-gray-600">
-                    {policy.description || 'Rincian manfaat mengikuti ketentuan polis.'}
+                  <div className="py-4 text-[12.5px] text-gray-600 leading-relaxed">
+                    {cleanDisplayText(policy.description) || 'Rincian manfaat mengikuti ketentuan polis.'}
                   </div>
                 )}
               </div>
@@ -499,56 +707,90 @@ function DokumenPolisContent() {
 
             <button
               type="button"
-              onClick={() => setShowExclusions(true)}
-              className="w-full bg-brand-accent hover:bg-[#E99A15] rounded-full px-5 py-4 flex items-center justify-between text-base font-medium text-white cursor-pointer transition-all duration-200"
+              onClick={openExclusionsView}
+              className="w-full bg-[#F5A623] hover:bg-[#e59819] rounded-full px-5 py-3.5 flex items-center justify-between text-[14.5px] font-semibold text-white cursor-pointer transition-all duration-200 shadow-2xs"
             >
               <span>Pengecualian</span>
-              <ChevronRight size={18} strokeWidth={2} />
+              <ChevronRight size={18} strokeWidth={2.2} />
             </button>
           </div>
         )}
 
         {activeTab === 'klaim' && (
-          <div className="space-y-3">
-            {Array.isArray(policy.terms) && policy.terms.length > 0 ? (
-              <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-2.5 text-[12.5px] text-gray-800">
-                <h3 className="text-[13.5px] font-bold text-gray-900 pb-2 border-b border-gray-100">
-                  Ketentuan &amp; Informasi Klaim
-                </h3>
-                <ol className="list-decimal pl-5 space-y-2 leading-relaxed">
-                  {policy.terms.map((line, idx) => (
-                    <li key={idx}>{line}</li>
-                  ))}
-                </ol>
-              </div>
-            ) : (
-              <div className="bg-white rounded-2xl p-5 text-center shadow-2xs border border-gray-100 text-[13px] text-gray-500">
-                Panduan cara klaim belum tersedia pada data produk ini. Anda
-                tetap dapat mengajukan klaim melalui menu{' '}
-                <strong className="text-gray-700">Klaim Polis</strong>.
-              </div>
-            )}
-
-            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-2 text-[12.5px]">
-              <h3 className="text-[13.5px] font-bold text-gray-900 pb-2 border-b border-gray-100">
-                Kontak Provider ({policy.provider || 'Mitra Asuransi'})
+          <div className="space-y-4">
+            {/* Card 1: Cara Klaim (Global SuperAdmin - slug: claim-guide) */}
+            <div className="bg-white rounded-2xl p-4 md:p-5 shadow-2xs border border-gray-100">
+              <h3 className="text-[14px] font-bold text-gray-900 pb-3 border-b border-gray-100">
+                Cara Klaim
               </h3>
-              <Row
-                label="Telepon / Hotline"
-                value={policy.providerContact?.phone || 'Belum tersedia di database'}
-              />
-              <Row
-                label="Email Resmi"
-                value={policy.providerContact?.email || 'Belum tersedia di database'}
-              />
-              <Row
-                label="Website"
-                value={policy.providerContact?.website || 'Belum tersedia di database'}
-              />
-              <Row
-                label="Alamat"
-                value={policy.providerContact?.address || 'Belum tersedia di database'}
-              />
+              <div className="pt-3.5 text-[13px] text-gray-800 leading-relaxed">
+                {(() => {
+                  if (!globalClaimGuideHtml) {
+                    return (
+                      <p className="text-[13px] text-gray-500 leading-relaxed">
+                        Panduan cara klaim global belum diatur di SuperAdmin.
+                        Anda tetap dapat mengajukan klaim melalui menu{' '}
+                        <strong className="text-gray-700">Klaim Polis</strong>.
+                      </p>
+                    );
+                  }
+                  const steps = extractGuideSteps(globalClaimGuideHtml);
+                  if (steps.length > 0) {
+                    return (
+                      <div className="space-y-3.5">
+                        {steps.map((stepItem, idx) => (
+                          <div key={idx} className="flex items-start gap-3">
+                            <span className="w-6 h-6 rounded-full bg-[#FCEBF3] text-[#D81B60] text-[12px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                              {stepItem.num}
+                            </span>
+                            <p className="text-[13px] text-gray-800 leading-relaxed break-words">
+                              {stepItem.text}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div
+                      className="prose prose-sm max-w-none text-[13px] text-gray-800 leading-relaxed [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-2"
+                      dangerouslySetInnerHTML={{
+                        __html: sanitizeGuideHtml(globalClaimGuideHtml),
+                      }}
+                    />
+                  );
+                })()}
+              </div>
+            </div>
+
+            {/* Card 2: Ketentuan Klaim (Per Produk - insurance_products.claim_terms) */}
+            <div className="bg-white rounded-2xl p-4 md:p-5 shadow-2xs border border-gray-100">
+              <h3 className="text-[14px] font-bold text-gray-900 pb-3 border-b border-gray-100">
+                Ketentuan Klaim
+              </h3>
+              <div className="pt-3.5 space-y-3 text-[13px] text-gray-800 leading-relaxed">
+                {(() => {
+                  const claimLines =
+                    Array.isArray(policy.claimTerms) && policy.claimTerms.length > 0
+                      ? policy.claimTerms
+                      : (policy.claimTermsText || '')
+                          .split(/\r?\n/)
+                          .map((t) => t.trim())
+                          .filter(Boolean);
+                  if (claimLines.length > 0) {
+                    return claimLines.map((line, idx) => (
+                      <p key={idx} className="break-words">
+                        {cleanDisplayText(line)}
+                      </p>
+                    ));
+                  }
+                  return (
+                    <p className="text-[13px] text-gray-500 leading-relaxed">
+                      Ketentuan klaim khusus produk ini belum diisi.
+                    </p>
+                  );
+                })()}
+              </div>
             </div>
           </div>
         )}
@@ -615,7 +857,9 @@ function Row({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-start justify-between gap-4">
       <span className="text-gray-500 shrink-0">{label}</span>
-      <span className="font-semibold text-gray-900 text-right">{value}</span>
+      <span className="font-semibold text-gray-900 text-right leading-relaxed min-w-0 flex-1 break-words">
+        {value}
+      </span>
     </div>
   );
 }

@@ -59,6 +59,53 @@ function formatRupiah(amount: number): string {
   return 'Rp ' + Math.round(amount || 0).toLocaleString('id-ID');
 }
 
+function cleanDisplayText(raw: string | undefined | null): string {
+  return String(raw || '').replace(/\s+/g, ' ').trim();
+}
+
+function formatPeriodDisplay(raw: string | undefined | null): string {
+  const cleaned = cleanDisplayText(raw);
+  if (!cleaned) return '-';
+  return cleaned.replace(/\b(\w)/g, (ch) => ch.toUpperCase());
+}
+
+function formatCoverageDisplay(raw: string | undefined | null): string {
+  const cleaned = cleanDisplayText(raw);
+  if (!cleaned) return '-';
+  const lower = cleaned.toLowerCase();
+  if (lower.includes('total lost') || lower === 'tlo') {
+    return 'Total Lost Only (TLO)';
+  }
+  if (lower === 'comprehensive' || lower === 'all risk') {
+    return 'Comprehensive';
+  }
+  return cleaned;
+}
+
+function formatPaymentMethodLabel(raw: string | undefined | null): string {
+  const cleaned = cleanDisplayText(raw);
+  if (!cleaned) return '-';
+  if (cleaned.toUpperCase() === 'PENDING_APPROVAL') {
+    return 'Menunggu Persetujuan';
+  }
+  return cleaned;
+}
+
+function formatValidUntilDisplay(pol: PolicyDetail): string {
+  const rawSt = (pol.rawStatus || '').toUpperCase().trim();
+  const dispSt = (pol.status || '').toLowerCase().trim();
+  if (
+    rawSt === 'SUBMITTED' ||
+    rawSt === 'REVIEW' ||
+    rawSt === 'IN_REVIEW' ||
+    rawSt === 'PENDING_REVIEW' ||
+    dispSt === 'permohonan asuransi'
+  ) {
+    return '-';
+  }
+  return cleanDisplayText(pol.validUntil) || '-';
+}
+
 function DetailPolisStatusContent() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -74,8 +121,23 @@ function DetailPolisStatusContent() {
   const [showPaymentPage, setShowPaymentPage] = useState(false);
   const [copiedVa, setCopiedVa] = useState(false);
   const [showClaimConfirmModal, setShowClaimConfirmModal] = useState(false);
+  const [creatingPayment, setCreatingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
+
+  const resetDetailOverlays = () => {
+    setShowPaymentSheet(false);
+    setShowPaymentPage(false);
+    setShowClaimConfirmModal(false);
+    setCopiedVa(false);
+    setPaymentError('');
+    setCreatingPayment(false);
+  };
 
   useEffect(() => {
+    // Handles React <Activity> re-activation under cacheComponents: true
+    resetDetailOverlays();
+    setOpenSections({ transaksi: true });
+
     let active = true;
     const token = getParticipantToken();
     if (!token || !API_BASE || !policyId) {
@@ -107,6 +169,7 @@ function DetailPolisStatusContent() {
 
     return () => {
       active = false;
+      resetDetailOverlays();
     };
   }, [policyId]);
 
@@ -142,6 +205,59 @@ function DetailPolisStatusContent() {
     if (s === 'aktif') return 'text-[#2E7D32]';
     if (s.includes('menunggu') || s.includes('permohonan')) return 'text-[#F5A623]';
     return 'text-[#D32F2F]';
+  };
+
+  const handleStartPayment = async () => {
+    if (!policy || creatingPayment) return;
+    const token = getParticipantToken();
+    if (!token || !API_BASE) return;
+
+    setCreatingPayment(true);
+    setPaymentError('');
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/v1/policies/${encodeURIComponent(policy.id)}/payment`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ payment_method: paymentMethod || 'QRIS' }),
+        }
+      );
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload?.message || 'Gagal menyiapkan transaksi pembayaran');
+      }
+      const d = payload?.data || {};
+      setPolicy((prev) =>
+        prev
+          ? {
+              ...prev,
+              transaction: {
+                number: d.transaction_code || '',
+                totalPayment: Number(d.total_payment ?? prev.price),
+                method: d.payment_method || paymentMethod,
+                status: d.payment_status || 'PENDING',
+                transactionTime: d.transaction_time || prev.transaction?.transactionTime || '-',
+                paymentTime: '-',
+                vaNumber: d.va_number || '',
+                qrisPayload: d.qris_payload || '',
+              },
+            }
+          : prev
+      );
+      setShowPaymentPage(true);
+    } catch (err) {
+      setPaymentError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyiapkan transaksi pembayaran. Silakan coba lagi.'
+      );
+    } finally {
+      setCreatingPayment(false);
+    }
   };
 
   const handleCopyVa = () => {
@@ -269,8 +385,8 @@ function DetailPolisStatusContent() {
                 )}
               </div>
               <div>
-                <h2 className="text-[15px] font-bold text-gray-900">
-                  {policy.productName}
+                <h2 className="text-[15px] font-bold text-gray-900 leading-snug">
+                  {cleanDisplayText(policy.productName)}
                 </h2>
                 <p className={`text-[12px] font-semibold mt-0.5 ${getStatusBadgeStyle(policy.status)}`}>
                   {policy.status}
@@ -278,20 +394,23 @@ function DetailPolisStatusContent() {
               </div>
             </div>
 
-            <h3 className="text-[13px] font-bold text-gray-900 mb-2.5">Informasi Polis</h3>
+            <h3 className="text-[13px] font-bold text-gray-900 mb-2.5 pt-3 border-t border-gray-100">
+              Informasi Polis
+            </h3>
             <div className="space-y-2.5 text-[12.5px]">
-              <Row label="Nomor Polis" value={policy.policyNumber || '-'} />
-              <Row label="Nama Produk" value={policy.productName} />
-              <Row label="Kategori Asuransi" value={policy.category.replace('Asuransi ', '')} />
-              <Row label="Jenis Pertanggungan" value={policy.coverageType || '-'} />
+              <Row label="Nomor Polis" value={cleanDisplayText(policy.policyNumber) || '-'} />
+              <Row label="Nama Produk" value={cleanDisplayText(policy.productName) || '-'} />
+              <Row label="Kategori Asuransi" value={cleanDisplayText(policy.category.replace(/^asuransi\s+/i, '')) || '-'} />
+              <Row label="Jenis Pertanggungan" value={formatCoverageDisplay(policy.coverageType)} />
               <Row label="Premi" value={formatRupiah(policy.price)} />
-              <Row label="Periode Perlindungan" value={policy.period} />
-              <Row label="Berlaku Sampai" value={policy.validUntil} />
+              <Row label="Periode Perlindungan" value={formatPeriodDisplay(policy.period)} />
+              <Row label="Berlaku Sampai" value={formatValidUntilDisplay(policy)} />
             </div>
 
             <div className="mt-4 pt-2 flex justify-center">
               <Link
                 href={`/profil/polis/${policy.id}/dokumen`}
+                onClick={resetDetailOverlays}
                 className="px-5 h-[36px] rounded-lg bg-[#FCEBF3] hover:bg-[#f9dce9] text-[#D81B60] font-semibold text-[12px] inline-flex items-center gap-1 transition"
               >
                 <span>Lihat Detail Polis</span>
@@ -300,19 +419,21 @@ function DetailPolisStatusContent() {
             </div>
           </div>
 
-          <AccordionCard
-            title="Informasi Transaksi"
-            isOpen={!!openSections.transaksi}
-            onToggle={() =>
-              setOpenSections((prev) => ({ ...prev, transaksi: !prev.transaksi }))
-            }
-          >
-            <Row label="Nomor Transaksi" value={trx.number || '-'} />
-            <Row label="Total Pembayaran" value={formatRupiah(totalPayment)} />
-            <Row label="Metode Pembayaran" value={trx.method || paymentMethod} />
-            <Row label="Waktu Transaksi" value={trx.transactionTime || '-'} />
-            <Row label="Waktu Pembayaran" value={trx.paymentTime || '-'} />
-          </AccordionCard>
+          {Boolean(trx.number) && (
+            <AccordionCard
+              title="Informasi Transaksi"
+              isOpen={!!openSections.transaksi}
+              onToggle={() =>
+                setOpenSections((prev) => ({ ...prev, transaksi: !prev.transaksi }))
+              }
+            >
+              <Row label="Nomor Transaksi" value={cleanDisplayText(trx.number) || '-'} />
+              <Row label="Total Pembayaran" value={formatRupiah(totalPayment)} />
+              <Row label="Metode Pembayaran" value={formatPaymentMethodLabel(trx.method || paymentMethod)} />
+              <Row label="Waktu Transaksi" value={cleanDisplayText(trx.transactionTime) || '-'} />
+              <Row label="Waktu Pembayaran" value={cleanDisplayText(trx.paymentTime) || '-'} />
+            </AccordionCard>
+          )}
         </div>
       </div>
 
@@ -381,12 +502,19 @@ function DetailPolisStatusContent() {
                 </span>
               </button>
 
+              {paymentError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+                  {paymentError}
+                </div>
+              )}
+
               <button
                 type="button"
-                onClick={() => setShowPaymentPage(true)}
-                className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14px] transition cursor-pointer"
+                disabled={creatingPayment}
+                onClick={handleStartPayment}
+                className="w-full h-[46px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] disabled:opacity-60 text-white font-semibold text-[14px] transition cursor-pointer"
               >
-                Bayar Sekarang
+                {creatingPayment ? 'Menyiapkan Pembayaran...' : 'Bayar Sekarang'}
               </button>
             </div>
           );
@@ -499,8 +627,10 @@ function AccordionCard({
 function Row({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-start justify-between gap-4">
-      <span className="text-gray-600 shrink-0">{label}</span>
-      <span className="font-semibold text-gray-900 text-right">{value}</span>
+      <span className="text-gray-500 shrink-0">{label}</span>
+      <span className="font-semibold text-gray-900 text-right leading-relaxed min-w-0 flex-1 break-words">
+        {value}
+      </span>
     </div>
   );
 }

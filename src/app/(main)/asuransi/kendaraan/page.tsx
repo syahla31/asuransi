@@ -101,10 +101,16 @@ export default function CariAsuransiKendaraanPage() {
     setErrorMsg('');
     setIsSearching(true);
 
-    const query = new URLSearchParams({
+    const normalized = {
       ...vehicleData,
       plat: vehicleData.plat.trim().toUpperCase(),
-    }).toString();
+    };
+    try {
+      sessionStorage.setItem('sp_vehicle_draft', JSON.stringify(normalized));
+    } catch {
+      // ignore storage errors
+    }
+    const query = new URLSearchParams(normalized).toString();
     setTimeout(() => {
       router.push(`/asuransi/kendaraan/daftar?${query}`);
     }, 800);

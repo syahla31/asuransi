@@ -17,28 +17,103 @@ import {
   Plus,
 } from 'lucide-react';
 import {
-  VEHICLE_PRODUCTS,
   VEHICLE_FORM_OPTIONS,
-  INSURANCE_COMPANIES,
   VehicleCoverageCategory,
   formatRupiah,
 } from '@/lib/mockVehicleProducts';
+import { fetchLegalContentBySlug } from '@/lib/api';
+import {
+  extractGuideSteps,
+  hasVisibleGuideText,
+  sanitizeGuideHtml,
+} from '@/lib/claimGuide';
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
+const API_BASE = (
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000'
+).replace(/\/+$/, '');
+
+function isImageLogoUrl(raw: string): boolean {
+  const val = (raw || '').trim();
+  return (
+    val.startsWith('/') ||
+    val.startsWith('http://') ||
+    val.startsWith('https://') ||
+    val.startsWith('data:')
+  );
+}
+
+function resolveLogoSrc(raw: string): string {
+  const val = (raw || '').trim();
+  if (!val) return '';
+  if (val.startsWith('/api/')) return `${API_BASE}${val}`;
+  if (
+    val.startsWith('http://') ||
+    val.startsWith('https://') ||
+    val.startsWith('data:') ||
+    val.startsWith('/')
+  ) {
+    return val;
+  }
+  if (val.includes('/') && !val.includes(' ')) {
+    return `${API_BASE}/api/backoffice/v1/storage/preview?key=${encodeURIComponent(
+      val
+    )}`;
+  }
+  return val;
+}
 
 const DEFAULT_PLATE_CODES = [
   'B', 'D', 'F', 'A', 'E', 'Z', 'H', 'G', 'AB', 'L', 'N', 'W',
   'AD', 'AA', 'K', 'R', 'S', 'AG', 'AE', 'P', 'M', 'DK', 'DR', 'BG', 'BM', 'BK',
 ];
 
-type VehicleProductItem = (typeof VEHICLE_PRODUCTS)[number] & {
+interface ExclusionGroupItem {
+  title?: string;
+  items?: string[];
+}
+
+interface VehicleProductItem {
+  id: string;
+  productId?: string;
+  productName?: string;
+  planId?: string;
+  planName?: string;
+  name: string;
+  provider: string;
+  logo: string;
   logoColor?: string;
   description?: string;
   vehicleType?: string;
   marketPrice?: number;
   priceFrom?: number;
   priceTo?: number;
-};
+  periodLabel?: string;
+  coverageCategory: VehicleCoverageCategory;
+  coverageBadge: string;
+  price: number;
+  originalPrice: number;
+  discountLabel?: string;
+  highlights: string[];
+  features: string[];
+  benefits: Array<{
+    risk: string;
+    coverage: string;
+    isCheck?: boolean;
+  }>;
+  terms: string[];
+  exclusions: ExclusionGroupItem[];
+  claimTerms?: string[];
+  providerContact?: {
+    phone?: string;
+    email?: string;
+    website?: string;
+    address?: string;
+  };
+  claimDocs?: {
+    documents: string[];
+    forms: string[];
+  };
+}
 
 interface VehicleMasterRow {
   vehicle_type: string;
@@ -69,6 +144,23 @@ function DaftarAsuransiKendaraanContent() {
 
   const [vehicleMasterRows, setVehicleMasterRows] = useState<VehicleMasterRow[]>([]);
   const [plateCodeOptions, setPlateCodeOptions] = useState<string[]>(DEFAULT_PLATE_CODES);
+  const [globalClaimGuideHtml, setGlobalClaimGuideHtml] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    fetchLegalContentBySlug('claim-guide')
+      .then((res) => {
+        if (!active) return;
+        const cleaned = sanitizeGuideHtml(res?.content_body || '');
+        setGlobalClaimGuideHtml(hasVisibleGuideText(cleaned) ? cleaned : '');
+      })
+      .catch(() => {
+        if (active) setGlobalClaimGuideHtml('');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -89,40 +181,124 @@ function DaftarAsuransiKendaraanContent() {
         setMarketPrice(Number(payload?.market_price || 0));
         const rows = Array.isArray(payload?.data) ? payload.data : [];
         const normalized: VehicleProductItem[] = rows.map(
-          (row: Record<string, unknown>) => ({
-            id: String(row.id || ''),
-            name: String(row.name || 'Produk Asuransi Kendaraan'),
-            provider: String(row.provider || 'Mitra Asuransi'),
-            logo: String(row.logo || ''),
-            logoColor: String(row.logoColor || '#0284C7'),
-            vehicleType: String(row.vehicleType || ''),
-            marketPrice: Number(row.marketPrice || 0),
-            priceFrom: Number(row.priceFrom || 0),
-            priceTo: Number(row.priceTo || 0),
-            coverageCategory:
-              row.coverageCategory === 'Total Lost Only (TLO)'
-                ? 'Total Lost Only (TLO)'
-                : ('Comprehensive' as VehicleCoverageCategory),
-            coverageBadge: String(
-              row.coverageBadge || row.coverageCategory || 'Comprehensive'
-            ),
-            price: Number(row.price || 0),
-            originalPrice: Number(row.originalPrice || row.price || 0),
-            discountLabel: String(row.discountLabel || ''),
-            description: String(row.description || ''),
-            highlights: Array.isArray(row.highlights)
-              ? row.highlights.map(String)
-              : ['Bengkel Rekanan', 'Layanan Derek', 'Klaim Aplikasi'],
-            benefits: Array.isArray(row.benefits)
-              ? (row.benefits as {
-                  risk: string;
-                  coverage: string;
-                  isCheck?: boolean;
-                }[])
-              : [],
-          })
+          (row: Record<string, unknown>) => {
+            const feats = Array.isArray(row.features)
+              ? row.features.map(String).filter(Boolean)
+              : Array.isArray(row.highlights)
+              ? row.highlights.map(String).filter(Boolean)
+              : [];
+            const rawExcl = Array.isArray(row.exclusions)
+              ? row.exclusions
+              : [];
+            const exclGroups: ExclusionGroupItem[] = rawExcl.map(
+              (item, idx) => {
+                if (typeof item === 'string') {
+                  return { title: `Ketentuan ${idx + 1}`, items: [item] };
+                }
+                const obj = item as Record<string, unknown>;
+                return {
+                  title: String(obj?.title || `Ketentuan ${idx + 1}`),
+                  items: Array.isArray(obj?.items)
+                    ? obj.items.map(String).filter(Boolean)
+                    : [],
+                };
+              }
+            );
+            const rawContact = (row.providerContact || {}) as Record<
+              string,
+              unknown
+            >;
+            const rawClaimDocs = (row.claimDocs || {}) as Record<
+              string,
+              unknown
+            >;
+            const rawId = String(row.id || '');
+            const realProductId = String(row.productId || rawId.split('::')[0] || rawId);
+            return {
+              id: rawId,
+              productId: realProductId,
+              productName: String(row.productName || row.name || 'Produk Asuransi Kendaraan'),
+              planId: String(row.planId || ''),
+              planName: String(row.planName || ''),
+              name: String(row.name || 'Produk Asuransi Kendaraan'),
+              provider: String(row.provider || 'Mitra Asuransi'),
+              logo: resolveLogoSrc(String(row.logo || '')),
+              logoColor: String(row.logoColor || '#0284C7'),
+              vehicleType: String(row.vehicleType || ''),
+              marketPrice: Number(row.marketPrice || 0),
+              priceFrom: Number(row.priceFrom || 0),
+              priceTo: Number(row.priceTo || 0),
+              periodLabel: String(row.periodLabel || ''),
+              coverageCategory:
+                row.coverageCategory === 'Total Lost Only (TLO)'
+                  ? 'Total Lost Only (TLO)'
+                  : ('Comprehensive' as VehicleCoverageCategory),
+              coverageBadge: String(
+                row.coverageBadge || row.coverageCategory || 'Comprehensive'
+              ),
+              price: Number(row.price || 0),
+              originalPrice: Number(row.originalPrice || row.price || 0),
+              discountLabel: String(row.discountLabel || ''),
+              description: String(row.description || ''),
+              highlights: feats,
+              features: feats,
+              benefits: Array.isArray(row.benefits)
+                ? (row.benefits as {
+                    risk: string;
+                    coverage: string;
+                    isCheck?: boolean;
+                  }[])
+                : [],
+              terms: Array.isArray(row.terms)
+                ? row.terms.map(String).filter(Boolean)
+                : [],
+              exclusions: exclGroups,
+              claimTerms: Array.isArray(row.claimTerms)
+                ? row.claimTerms.map(String).filter(Boolean)
+                : [],
+              providerContact: {
+                phone: String(rawContact.phone || ''),
+                email: String(rawContact.email || ''),
+                website: String(rawContact.website || ''),
+                address: String(rawContact.address || ''),
+              },
+              claimDocs: {
+                documents: Array.isArray(rawClaimDocs.documents)
+                  ? rawClaimDocs.documents.map(String).filter(Boolean)
+                  : [],
+                forms: Array.isArray(rawClaimDocs.forms)
+                  ? rawClaimDocs.forms.map(String).filter(Boolean)
+                  : [],
+              },
+            };
+          }
         );
-        setProducts(normalized);
+        // Deduplicate by unique flattened card id & resolve consistent provider logo
+        const seenIds = new Set<string>();
+        const deduped: VehicleProductItem[] = [];
+        const providerLogoMap = new Map<string, string>();
+
+        for (const item of normalized) {
+          const provKey = item.provider.trim().toLowerCase();
+          if (provKey && isImageLogoUrl(item.logo) && !providerLogoMap.has(provKey)) {
+            providerLogoMap.set(provKey, item.logo);
+          }
+          const cardKey = item.id || `${item.productId || ''}:${item.planId || ''}:${item.name}`;
+          if (seenIds.has(cardKey)) continue;
+          seenIds.add(cardKey);
+          deduped.push(item);
+        }
+
+        const consistent = deduped.map((item) => {
+          const provKey = item.provider.trim().toLowerCase();
+          const fallbackProvLogo = providerLogoMap.get(provKey) || '';
+          if (!isImageLogoUrl(item.logo) && fallbackProvLogo) {
+            return { ...item, logo: fallbackProvLogo };
+          }
+          return item;
+        });
+
+        setProducts(consistent);
       })
       .catch(() => {
         if (!active) return;
@@ -155,15 +331,59 @@ function DaftarAsuransiKendaraanContent() {
   const [expandedBenefits, setExpandedBenefits] = useState<
     Record<string, boolean>
   >({});
-  const [compareIds, setCompareIds] = useState<string[]>([]);
-  const [isCompareView, setIsCompareView] = useState(false);
-  const [activeCompareId, setActiveCompareId] = useState<string>('');
+  const [compareIds, setCompareIds] = useState<string[]>(() => {
+    const raw = searchParams.get('compare') || '';
+    return raw
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 3);
+  });
+  const [isCompareView, setIsCompareView] = useState<boolean>(
+    () => searchParams.get('view') === 'compare'
+  );
+  const [activeCompareId, setActiveCompareId] = useState<string>(
+    () => searchParams.get('compareActive') || ''
+  );
   const [openCompareInfo, setOpenCompareInfo] = useState<
     Record<string, boolean>
   >({});
   const [activeSheet, setActiveSheet] = useState<
     'edit_vehicle' | 'category' | 'filter' | 'sort' | null
   >(null);
+
+  useEffect(() => {
+    const currentQuery = searchParams.toString();
+    const params = new URLSearchParams(currentQuery);
+
+    if (compareIds.length > 0) {
+      params.set('compare', compareIds.join(','));
+      if (activeCompareId) {
+        params.set('compareActive', activeCompareId);
+      } else {
+        params.delete('compareActive');
+      }
+      if (isCompareView) {
+        params.set('view', 'compare');
+      } else {
+        params.delete('view');
+      }
+    } else {
+      params.delete('compare');
+      params.delete('compareActive');
+      params.delete('view');
+    }
+
+    const nextQuery = params.toString();
+    if (nextQuery !== currentQuery) {
+      router.replace(
+        nextQuery
+          ? `/asuransi/kendaraan/daftar?${nextQuery}`
+          : '/asuransi/kendaraan/daftar',
+        { scroll: false }
+      );
+    }
+  }, [compareIds, activeCompareId, isCompareView, searchParams, router]);
 
   useEffect(() => {
     if (activeSheet !== 'edit_vehicle') return;
@@ -244,10 +464,9 @@ function DaftarAsuransiKendaraanContent() {
   ]);
 
   const companyOptions = useMemo(() => {
-    const names = Array.from(
+    return Array.from(
       new Set(products.map((p) => p.provider).filter(Boolean))
     );
-    return names.length > 0 ? names : INSURANCE_COMPANIES;
   }, [products]);
 
   const toggleBenefit = (id: string) => {
@@ -255,11 +474,22 @@ function DaftarAsuransiKendaraanContent() {
   };
 
   const toggleCompare = (id: string) => {
-    setCompareIds((prev) => {
-      if (prev.includes(id)) return prev.filter((item) => item !== id);
-      if (prev.length >= 3) return prev;
-      return [...prev, id];
-    });
+    let nextIds: string[];
+    if (compareIds.includes(id)) {
+      nextIds = compareIds.filter((item) => item !== id);
+    } else if (compareIds.length >= 3) {
+      return;
+    } else {
+      nextIds = [...compareIds, id];
+    }
+    const nextActive = nextIds.includes(activeCompareId)
+      ? activeCompareId
+      : nextIds[0] || '';
+    setCompareIds(nextIds);
+    setActiveCompareId(nextActive);
+    if (nextIds.length === 0 && isCompareView) {
+      setIsCompareView(false);
+    }
   };
 
   const filteredProducts = products
@@ -289,20 +519,100 @@ function DaftarAsuransiKendaraanContent() {
 
   const queryVehicle = new URLSearchParams(vehicleData).toString();
 
+  const navigateToPurchase = (selected: VehicleProductItem) => {
+    const targetProductId = selected.productId || selected.id.split('::')[0] || selected.id;
+    const planIdVal = (selected.planId || '').trim();
+    const planNameVal = (selected.planName || '').trim();
+    try {
+      sessionStorage.setItem('sp_vehicle_draft', JSON.stringify(vehicleData));
+      const rawPrev = sessionStorage.getItem('sp_vehicle_purchase_draft');
+      const prev = rawPrev ? JSON.parse(rawPrev) : {};
+      const sameProductAndPlan =
+        prev &&
+        prev.productId === targetProductId &&
+        (prev.planId || '') === planIdVal &&
+        (prev.planName || '') === planNameVal;
+      sessionStorage.setItem(
+        'sp_vehicle_purchase_draft',
+        JSON.stringify({
+          ...(sameProductAndPlan ? prev : {}),
+          productId: targetProductId,
+          planId: planIdVal,
+          planName: planNameVal,
+          productName: selected.productName || selected.name,
+          providerName: selected.provider,
+          providerLogo: selected.logo || '',
+          coverageCategory: selected.coverageCategory || selected.coverageBadge,
+          basePremium: selected.price,
+          periodLabel: selected.periodLabel || '1 Tahun',
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+    const qs = new URLSearchParams(vehicleData);
+    if (planIdVal) qs.set('planId', planIdVal);
+    if (planNameVal) qs.set('planName', planNameVal);
+    router.push(
+      `/asuransi/kendaraan/${encodeURIComponent(targetProductId)}/beli?${qs.toString()}`
+    );
+  };
+
   if (isCompareView) {
     const currentProduct =
       comparedProducts.find((p) => p.id === activeCompareId) ||
-      comparedProducts[0] ||
-      products[0];
+      comparedProducts[0];
 
-    if (!currentProduct) {
-      return null;
+    if (loadingProducts) {
+      return (
+        <div className="min-h-dvh bg-[#F7F7F7] flex items-center justify-center text-[13px] text-gray-500">
+          Memuat perbandingan produk asuransi...
+        </div>
+      );
     }
 
-    const isTlo = currentProduct.coverageCategory === 'Total Lost Only (TLO)';
+    if (!currentProduct) {
+      return (
+        <div className="min-h-dvh bg-[#F7F7F7] flex flex-col items-center justify-center p-6 text-center gap-3">
+          <p className="text-[13.5px] font-medium text-gray-700">
+            Pilih minimal 2 produk untuk dibandingkan.
+          </p>
+          <button
+            type="button"
+            onClick={() => setIsCompareView(false)}
+            className="h-10 px-5 rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white text-[13px] font-semibold cursor-pointer"
+          >
+            Kembali ke Daftar Produk
+          </button>
+        </div>
+      );
+    }
+
+    const hasProductPriceRange =
+      (currentProduct.priceFrom || 0) > 0 || (currentProduct.priceTo || 0) > 0;
+    const productPriceRangeText =
+      (currentProduct.priceFrom || 0) > 0 && (currentProduct.priceTo || 0) > 0
+        ? `${formatRupiah(currentProduct.priceFrom || 0)} - ${formatRupiah(
+            currentProduct.priceTo || 0
+          )}`
+        : (currentProduct.priceFrom || 0) > 0
+        ? `Mulai ${formatRupiah(currentProduct.priceFrom || 0)}`
+        : `Hingga ${formatRupiah(currentProduct.priceTo || 0)}`;
+
+    const hasClaimGuide =
+      Boolean(globalClaimGuideHtml) ||
+      Boolean(currentProduct.claimTerms?.length) ||
+      Boolean(currentProduct.claimDocs?.documents?.length) ||
+      Boolean(currentProduct.claimDocs?.forms?.length) ||
+      Boolean(
+        currentProduct.providerContact?.phone ||
+          currentProduct.providerContact?.email ||
+          currentProduct.providerContact?.website ||
+          currentProduct.providerContact?.address
+      );
 
     return (
-      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col justify-between">
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col pb-24">
         <div>
           <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
             <div className="max-w-3xl mx-auto px-4 md:px-6 h-14 flex items-center gap-3">
@@ -362,9 +672,14 @@ function DaftarAsuransiKendaraanContent() {
                         );
                         setCompareIds(nextIds);
                         if (nextIds.length === 0) {
+                          setActiveCompareId('');
                           setIsCompareView(false);
-                        } else if (activeCompareId === item.id) {
-                          setActiveCompareId(nextIds[0]);
+                        } else {
+                          const nextActive =
+                            activeCompareId === item.id
+                              ? nextIds[0]
+                              : activeCompareId;
+                          setActiveCompareId(nextActive);
                         }
                       }}
                       className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-[#FCEBF3] text-[#D81B60] flex items-center justify-center shadow-2xs cursor-pointer"
@@ -387,8 +702,10 @@ function DaftarAsuransiKendaraanContent() {
 
                     <p className="text-[10.5px] font-bold text-gray-900 mt-0.5">
                       {item.price > 0 ? formatRupiah(item.price) : 'Sesuai Polis'}
-                      {item.price > 0 && (
-                        <span className="font-normal">/Tahun</span>
+                      {item.price > 0 && item.periodLabel && (
+                        <span className="font-normal">
+                          /{item.periodLabel}
+                        </span>
                       )}
                     </p>
                   </div>
@@ -404,7 +721,7 @@ function DaftarAsuransiKendaraanContent() {
                   Periode Perlindungan
                 </p>
                 <p className="text-[14px] font-bold text-gray-900 mt-1">
-                  1 Tahun
+                  {currentProduct.periodLabel || '-'}
                 </p>
               </div>
               <div className="bg-white rounded-2xl p-3.5 shadow-2xs border border-gray-100">
@@ -414,6 +731,11 @@ function DaftarAsuransiKendaraanContent() {
                 <p className="text-[14px] font-bold text-gray-900 mt-1">
                   {marketPrice > 0 ? formatRupiah(marketPrice) : 'Belum tersedia'}
                 </p>
+                {hasProductPriceRange && (
+                  <p className="text-[10.5px] text-gray-500 mt-0.5 leading-snug">
+                    Rentang produk: {productPriceRangeText}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -428,41 +750,60 @@ function DaftarAsuransiKendaraanContent() {
                 Jaminan Perlindungan Asuransi Kendaraan
               </div>
               <div className="bg-white divide-y divide-gray-100 text-[12.5px]">
-                <div className="px-4 py-3 flex items-center justify-between gap-3">
-                  <span className="text-gray-700">Menanggung kerusakan</span>
-                  <span className="font-bold text-gray-900 text-right">
-                    {isTlo
-                      ? 'Sebagian & Total Saja'
-                      : 'Sebagian & Total (All Risk)'}
-                  </span>
-                </div>
-                <div className="px-4 py-3 flex items-center justify-between gap-3">
-                  <span className="text-gray-700">
-                    Menanggung kehilangan kendaraan
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-bold text-gray-900 shrink-0">
-                    <Check
-                      size={15}
-                      className="text-[#2E7D32]"
-                      strokeWidth={2.5}
-                    />
-                    <span>Ya</span>
-                  </span>
-                </div>
-                <div className="px-4 py-3 flex items-center justify-between gap-3">
-                  <span className="text-gray-700">
-                    Menanggung pencurian kendaraan
-                  </span>
-                  <span className="inline-flex items-center gap-1 font-bold text-gray-900 shrink-0">
-                    <Check
-                      size={15}
-                      className="text-[#2E7D32]"
-                      strokeWidth={2.5}
-                    />
-                    <span>Ya</span>
-                  </span>
-                </div>
+                {currentProduct.benefits.length > 0 ? (
+                  currentProduct.benefits.map((b, idx) => (
+                    <div
+                      key={`${b.risk}-${idx}`}
+                      className="px-4 py-3 flex items-center justify-between gap-3"
+                    >
+                      <span className="text-gray-700 leading-snug">
+                        {b.risk}
+                      </span>
+                      {b.isCheck ? (
+                        <span className="inline-flex items-center gap-1 font-bold text-gray-900 shrink-0">
+                          <Check
+                            size={15}
+                            className="text-[#2E7D32]"
+                            strokeWidth={2.5}
+                          />
+                          <span>{b.coverage || 'Ya'}</span>
+                        </span>
+                      ) : (
+                        <span className="font-bold text-gray-900 text-right shrink-0">
+                          {b.coverage || '-'}
+                        </span>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <div className="px-4 py-4 text-[12px] text-gray-500">
+                    Data jaminan perlindungan belum tersedia di database.
+                  </div>
+                )}
               </div>
+            </div>
+
+            <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 space-y-2.5">
+              <h2 className="text-[13.5px] font-bold text-gray-900">Fitur</h2>
+              {currentProduct.features.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {currentProduct.features.map((feat) => (
+                    <span
+                      key={feat}
+                      className="inline-flex items-center gap-1.5 bg-gray-50 border border-gray-100 text-gray-800 text-[12px] font-medium px-3 py-1.5 rounded-full"
+                    >
+                      <span className="w-4 h-4 rounded-full bg-[#2E7D32] text-white flex items-center justify-center shrink-0">
+                        <Check size={10} strokeWidth={3} />
+                      </span>
+                      <span>{feat}</span>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[12px] text-gray-500">
+                  Daftar fitur belum tersedia di database.
+                </p>
+              )}
             </div>
 
             <div className="space-y-2.5">
@@ -470,17 +811,179 @@ function DaftarAsuransiKendaraanContent() {
                 {
                   key: 'snk',
                   title: 'Syarat dan Ketentuan',
-                  body: 'Usia kendaraan maksimal 10 tahun untuk paket Comprehensive dan 15 tahun untuk paket TLO. Polis aktif setelah pembayaran premi terverifikasi.',
+                  content:
+                    currentProduct.terms.length > 0 ? (
+                      <ol className="list-decimal pl-5 space-y-1.5">
+                        {currentProduct.terms.map((line, idx) => (
+                          <li key={idx}>{line}</li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-gray-500">
+                        Syarat dan ketentuan belum tersedia di database.
+                      </p>
+                    ),
                 },
                 {
                   key: 'pengecualian',
                   title: 'Pengecualian',
-                  body: 'Kerusakan akibat pengemudi tidak memiliki SIM sah, melanggar rambu lalu lintas, atau digunakan untuk balapan/tindak kejahatan.',
+                  content:
+                    currentProduct.exclusions.length > 0 ? (
+                      <div className="space-y-3">
+                        {currentProduct.exclusions.map((grp, idx) => (
+                          <div key={idx} className="space-y-1">
+                            {grp.title && (
+                              <p className="font-semibold text-gray-900">
+                                {idx + 1}. {grp.title}
+                              </p>
+                            )}
+                            <ul className="list-disc pl-5 space-y-1">
+                              {(grp.items || []).map((it, itemIdx) => (
+                                <li key={itemIdx}>{it}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-gray-500">
+                        Data pengecualian belum tersedia di database.
+                      </p>
+                    ),
+                },
+                {
+                  key: 'ketentuan_klaim',
+                  title: 'Ketentuan Klaim',
+                  content:
+                    Array.isArray(currentProduct.claimTerms) &&
+                    currentProduct.claimTerms.length > 0 ? (
+                      <ol className="list-decimal pl-5 space-y-1.5">
+                        {currentProduct.claimTerms.map((line, idx) => (
+                          <li key={idx}>{line}</li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-gray-500">
+                        Ketentuan klaim khusus produk ini belum tersedia di database.
+                      </p>
+                    ),
                 },
                 {
                   key: 'klaim',
                   title: 'Cara Klaim',
-                  body: 'Laporkan kejadian maksimal 5x24 jam melalui menu Klaim Polis di aplikasi dengan melampirkan foto kerusakan, STNK, dan SIM pengemudi.',
+                  content: hasClaimGuide ? (
+                    <div className="space-y-3">
+                      {globalClaimGuideHtml &&
+                        (() => {
+                          const steps = extractGuideSteps(globalClaimGuideHtml);
+                          if (steps.length > 0) {
+                            return (
+                              <div className="space-y-2.5">
+                                {steps.map((stepItem, idx) => (
+                                  <div
+                                    key={idx}
+                                    className="flex items-start gap-2.5"
+                                  >
+                                    <span className="w-5 h-5 rounded-full bg-[#FCEBF3] text-[#D81B60] text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                                      {stepItem.num}
+                                    </span>
+                                    <p className="text-[12px] text-gray-700 leading-relaxed break-words">
+                                      {stepItem.text}
+                                    </p>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          }
+                          return (
+                            <div
+                              className="prose prose-sm max-w-none text-[12px] text-gray-700 leading-relaxed [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:space-y-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1"
+                              dangerouslySetInnerHTML={{
+                                __html: sanitizeGuideHtml(globalClaimGuideHtml),
+                              }}
+                            />
+                          );
+                        })()}
+                      {currentProduct.claimDocs &&
+                        currentProduct.claimDocs.documents.length > 0 && (
+                          <div className="space-y-1">
+                            <p className="font-semibold text-gray-900">
+                              Dokumen yang Diperlukan:
+                            </p>
+                            <ul className="list-disc pl-5 space-y-1">
+                              {currentProduct.claimDocs.documents.map(
+                                (doc, idx) => (
+                                  <li key={idx}>{doc}</li>
+                                )
+                              )}
+                            </ul>
+                          </div>
+                        )}
+                      {currentProduct.claimDocs &&
+                        currentProduct.claimDocs.forms.length > 0 && (
+                          <div className="space-y-1">
+                            <p className="font-semibold text-gray-900">
+                              Formulir Klaim:
+                            </p>
+                            <ul className="list-disc pl-5 space-y-1">
+                              {currentProduct.claimDocs.forms.map(
+                                (form, idx) => (
+                                  <li key={idx}>{form}</li>
+                                )
+                              )}
+                            </ul>
+                          </div>
+                        )}
+                      {currentProduct.providerContact &&
+                        (currentProduct.providerContact.phone ||
+                          currentProduct.providerContact.email ||
+                          currentProduct.providerContact.website ||
+                          currentProduct.providerContact.address) && (
+                          <div className="space-y-1 pt-1 border-t border-gray-100">
+                            <p className="font-semibold text-gray-900">
+                              Kontak Provider ({currentProduct.provider}):
+                            </p>
+                            {currentProduct.providerContact.phone && (
+                              <p>
+                                Telepon / Hotline:{' '}
+                                <span className="font-medium text-gray-900">
+                                  {currentProduct.providerContact.phone}
+                                </span>
+                              </p>
+                            )}
+                            {currentProduct.providerContact.email && (
+                              <p>
+                                Email:{' '}
+                                <span className="font-medium text-gray-900">
+                                  {currentProduct.providerContact.email}
+                                </span>
+                              </p>
+                            )}
+                            {currentProduct.providerContact.website && (
+                              <p>
+                                Website:{' '}
+                                <span className="font-medium text-gray-900">
+                                  {currentProduct.providerContact.website}
+                                </span>
+                              </p>
+                            )}
+                            {currentProduct.providerContact.address && (
+                              <p>
+                                Alamat:{' '}
+                                <span className="font-medium text-gray-900">
+                                  {currentProduct.providerContact.address}
+                                </span>
+                              </p>
+                            )}
+                          </div>
+                        )}
+                    </div>
+                  ) : (
+                    <p className="text-gray-500">
+                      Panduan cara klaim dan kontak provider belum tersedia di
+                      database.
+                    </p>
+                  ),
                 },
               ].map((sec) => {
                 const isOpen = !!openCompareInfo[sec.key];
@@ -510,8 +1013,8 @@ function DaftarAsuransiKendaraanContent() {
                       />
                     </button>
                     {isOpen && (
-                      <div className="px-4 pb-3.5 pt-2 border-t border-gray-100 text-[12px] text-gray-600 leading-relaxed">
-                        {sec.body}
+                      <div className="px-4 pb-3.5 pt-2.5 border-t border-gray-100 text-[12px] text-gray-600 leading-relaxed">
+                        {sec.content}
                       </div>
                     )}
                   </div>
@@ -521,18 +1024,16 @@ function DaftarAsuransiKendaraanContent() {
           </div>
         </div>
 
-        <div className="max-w-3xl w-full mx-auto px-4 md:px-6 pt-6 pb-6">
-          <button
-            type="button"
-            onClick={() =>
-              router.push(
-                `/asuransi/kendaraan/${currentProduct.id}/beli?${queryVehicle}`
-              )
-            }
-            className="w-full h-[48px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14.5px] transition cursor-pointer"
-          >
-            Beli Asuransi Ini
-          </button>
+        <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-100 p-4 z-30">
+          <div className="max-w-3xl mx-auto">
+            <button
+              type="button"
+              onClick={() => navigateToPurchase(currentProduct)}
+              className="w-full h-[48px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[14.5px] transition cursor-pointer"
+            >
+              Beli Asuransi Ini
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -601,23 +1102,29 @@ function DaftarAsuransiKendaraanContent() {
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-[12.5px] text-gray-800">
-          <p>
+        <div className="flex items-center justify-between gap-2 mb-2.5 text-[12px] text-gray-800">
+          <p className="min-w-0 truncate">
             {loadingProducts ? (
               'Memuat daftar Asuransi Kendaraan...'
             ) : (
               <>
                 Menampilkan{' '}
-                <span className="font-bold">{filteredProducts.length}</span>{' '}
-                Asuransi Kendaraan ({vehicleData.jenis})
+                <span className="font-bold tabular-nums">
+                  {filteredProducts.length}
+                </span>{' '}
+                Asuransi Kendaraan 
+                {/* ({vehicleData.jenis}) */}
               </>
             )}
           </p>
-          {marketPrice > 0 && (
-            <span className="text-[11.5px] text-gray-600">
-              Harga pasar: <strong>{formatRupiah(marketPrice)}</strong>
+          {/* {marketPrice > 0 && (
+            <span className="text-[11.5px] text-gray-600 shrink-0 tabular-nums">
+              Harga pasar:{' '}
+              <strong className="text-gray-900">
+                {formatRupiah(marketPrice)}
+              </strong>
             </span>
-          )}
+          )} */}
         </div>
 
         {loadingProducts ? (
@@ -649,15 +1156,15 @@ function DaftarAsuransiKendaraanContent() {
                   key={product.id}
                   className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100"
                 >
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <span className="bg-[#FCEBF3] text-[#D81B60] text-[11px] font-semibold px-3 py-1 rounded-full">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <span className="bg-[#FCEBF3] text-[#D81B60] text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full leading-5">
                       {product.coverageBadge}
                     </span>
 
                     <button
                       type="button"
                       onClick={() => toggleCompare(product.id)}
-                      className={`flex items-center gap-2 px-3 py-1 rounded-lg border text-[12px] font-medium transition cursor-pointer ${
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11.5px] font-medium transition cursor-pointer shrink-0 ${
                         isCompared
                           ? 'bg-[#FCEBF3] border-[#D81B60] text-[#D81B60]'
                           : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
@@ -665,19 +1172,19 @@ function DaftarAsuransiKendaraanContent() {
                     >
                       <span>Bandingkan</span>
                       <span
-                        className={`w-4 h-4 rounded flex items-center justify-center border ${
+                        className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
                           isCompared
                             ? 'bg-[#D81B60] border-[#D81B60] text-white'
                             : 'bg-white border-gray-300'
                         }`}
                       >
-                        {isCompared && <Check size={11} strokeWidth={3} />}
+                        {isCompared && <Check size={10} strokeWidth={3} />}
                       </span>
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-3 pb-3.5 border-b border-gray-100">
-                    <div className="w-15 h-11 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
+                  <div className="flex flex-row items-center gap-3 pb-3 border-b border-gray-100">
+                    <div className="w-14 h-10 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
                       <ProductLogo
                         logo={product.logo}
                         provider={product.provider}
@@ -685,37 +1192,53 @@ function DaftarAsuransiKendaraanContent() {
                         className="max-h-7 max-w-full object-contain"
                       />
                     </div>
-                    <h2 className="text-[14.5px] font-bold text-gray-900">
+                    <h2 className="min-w-0 flex-1 text-[14px] font-bold text-gray-900 leading-snug">
                       {product.name}
                     </h2>
                   </div>
 
-                  <div className="flex flex-wrap gap-2 py-3 border-b border-gray-100">
-                    {product.highlights.map((hl) => (
-                      <span
-                        key={hl}
-                        className="inline-flex items-center gap-1.5 bg-gray-50 text-gray-800 text-[11px] font-medium px-2.5 py-1 rounded-full"
-                      >
-                        <span className="w-3.5 h-3.5 rounded-full bg-[#2E7D32] text-white flex items-center justify-center shrink-0">
-                          <Check size={9} strokeWidth={3} />
+                  {product.highlights.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 py-2.5 border-b border-gray-100">
+                      {product.highlights.map((hl) => (
+                        <span
+                          key={hl}
+                          className="inline-flex items-center gap-1 bg-[#F5F5F7] text-gray-800 text-[10.5px] font-medium px-2 py-0.5 rounded-full leading-4"
+                        >
+                          <span className="w-3 h-3 rounded-full bg-[#2E7D32] text-white flex items-center justify-center shrink-0">
+                            <Check size={8} strokeWidth={3} />
+                          </span>
+                          <span>{hl}</span>
                         </span>
-                        <span>{hl}</span>
-                      </span>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
 
-                  <div className="py-3 flex items-end justify-between gap-2">
-                    <span className="text-[13px] font-medium text-gray-800">
+                  <div className="py-2.5 flex items-end justify-between gap-2">
+                    <span className="text-[12.5px] font-medium text-gray-700 leading-6">
                       Premi
                     </span>
-                    <div className="text-right">
-                      <p className="text-[15.5px] font-bold text-gray-900 mt-0.5">
+                    <div className="text-right min-w-0">
+                      {product.price > 0 &&
+                        product.originalPrice > product.price && (
+                          <div className="flex items-center justify-end gap-1.5 mb-0.5">
+                            {product.discountLabel && (
+                              <span className="bg-[#FCEBF3] text-[#D81B60] text-[10px] font-semibold px-1.5 py-0.5 rounded leading-none">
+                                {product.discountLabel}
+                              </span>
+                            )}
+                            <span className="text-[11px] text-gray-400 line-through tabular-nums leading-none">
+                              {formatRupiah(product.originalPrice)}
+                            </span>
+                          </div>
+                        )}
+                      <p className="text-[15px] font-bold text-gray-900 leading-6 tabular-nums">
                         {product.price > 0
                           ? formatRupiah(product.price)
                           : 'Sesuai Polis'}
-                        {product.price > 0 && (
-                          <span className="text-[12px] font-normal text-gray-600">
-                            / Tahun
+                        {product.price > 0 && product.periodLabel && (
+                          <span className="text-[11.5px] font-normal text-gray-600">
+                            {' '}
+                            / {product.periodLabel}
                           </span>
                         )}
                       </p>
@@ -738,11 +1261,7 @@ function DaftarAsuransiKendaraanContent() {
 
                     <button
                       type="button"
-                      onClick={() =>
-                        router.push(
-                          `/asuransi/kendaraan/${product.id}/beli?${queryVehicle}`
-                        )
-                      }
+                      onClick={() => navigateToPurchase(product)}
                       className="h-[40px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[12.5px] transition cursor-pointer"
                     >
                       Beli Sekarang
@@ -823,7 +1342,11 @@ function DaftarAsuransiKendaraanContent() {
             <div className="p-3 grid grid-cols-2 gap-3">
               <button
                 type="button"
-                onClick={() => setCompareIds([])}
+                onClick={() => {
+                  setCompareIds([]);
+                  setActiveCompareId('');
+                  setIsCompareView(false);
+                }}
                 className="h-[42px] rounded-xl bg-[#FCEBF3] hover:bg-[#f9dce9] text-[#D81B60] font-semibold text-[13.5px] transition cursor-pointer"
               >
                 Batal
@@ -832,7 +1355,8 @@ function DaftarAsuransiKendaraanContent() {
                 type="button"
                 disabled={compareIds.length < 2}
                 onClick={() => {
-                  setActiveCompareId(compareIds[0]);
+                  const first = compareIds[0];
+                  setActiveCompareId(first);
                   setIsCompareView(true);
                 }}
                 className={`h-[42px] rounded-xl font-semibold text-[13.5px] text-white transition cursor-pointer ${
@@ -1087,6 +1611,14 @@ function DaftarAsuransiKendaraanContent() {
                     plat: draftVehicle.plat.trim().toUpperCase(),
                   };
                   setVehicleData(normalized);
+                  try {
+                    sessionStorage.setItem(
+                      'sp_vehicle_draft',
+                      JSON.stringify(normalized)
+                    );
+                  } catch {
+                    // ignore storage errors
+                  }
                   setActiveSheet(null);
                   const nextQs = new URLSearchParams(normalized).toString();
                   router.replace(`/asuransi/kendaraan/daftar?${nextQs}`);
@@ -1170,11 +1702,7 @@ function ProductLogo({
     setBroken(false);
   }, [logo]);
 
-  const isUrl =
-    logo.startsWith('/') ||
-    logo.startsWith('http://') ||
-    logo.startsWith('https://') ||
-    logo.startsWith('data:');
+  const isUrl = isImageLogoUrl(logo);
 
   if (isUrl && !broken) {
     return (

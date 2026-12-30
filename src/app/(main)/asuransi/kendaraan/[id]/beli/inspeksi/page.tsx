@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, Suspense } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
@@ -13,8 +13,39 @@ import {
   X,
   Check,
   Bookmark,
+  ImagePlus,
 } from 'lucide-react';
 import { VEHICLE_PRODUCTS } from '@/lib/mockVehicleProducts';
+import {
+  BYPASS_VEHICLE_INSPECTION,
+  dataUrlToFile,
+  uploadParticipantVehicleDocument,
+} from '@/lib/api';
+import { getOptionalGeoInfo } from '@/lib/imageWatermark';
+import MediaStampOverlay, {
+  type MediaStampMetadata,
+} from '@/components/MediaStampOverlay';
+
+const PURCHASE_DRAFT_STORAGE_KEY = 'sp_vehicle_purchase_draft';
+
+function generateInspectionDraftCode(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+  return `APP-${y}${m}${d}-${rand}`;
+}
+
+function generateMockInspectionSvg(label: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="380" viewBox="0 0 640 380">
+    <rect width="640" height="380" rx="18" fill="#FEF3C7"/>
+    <rect x="28" y="28" width="584" height="324" rx="12" fill="#FFFFFF" fill-opacity="0.82" stroke="#F5A623" stroke-width="2" stroke-dasharray="8 6"/>
+    <text x="320" y="168" font-family="Arial, sans-serif" font-size="21" font-weight="bold" fill="#B45309" text-anchor="middle">${label}</text>
+    <text x="320" y="202" font-family="Arial, sans-serif" font-size="14" fill="#6B7280" text-anchor="middle">Media Inspeksi Terlampir (Fallback Kamera)</text>
+  </svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
 
 interface InspectionArea {
   id: string;
@@ -97,14 +128,41 @@ interface DamagePanelItem {
   damageType: string;
   videoRecorded: boolean;
   photoCaptured: boolean;
+  videoObjectKey?: string;
+  videoUrl?: string;
+  videoPreview?: string;
+  videoMeta?: MediaStampMetadata;
+  photoObjectKey?: string;
+  photoUrl?: string;
+  photoPreview?: string;
+  photoMeta?: MediaStampMetadata;
 }
 
 interface AreaInspectionResult {
   completed: boolean;
   durationSec: number;
+  videoObjectKey?: string;
+  videoUrl?: string;
+  videoPreview?: string;
+  videoMime?: string;
+  videoMeta?: MediaStampMetadata;
   hasDamage: 'yes' | 'no' | null;
   panelCount: string;
   panels: DamagePanelItem[];
+}
+
+function isVideoUrlOrMime(url?: string, mime?: string): boolean {
+  if (mime && mime.toLowerCase().startsWith('video/')) return true;
+  const val = (url || '').toLowerCase();
+  if (!val) return false;
+  if (val.startsWith('data:video/')) return true;
+  if (val.startsWith('blob:')) return true;
+  return (
+    val.includes('.mp4') ||
+    val.includes('.m4v') ||
+    val.includes('.webm') ||
+    val.includes('.mov')
+  );
 }
 
 function formatTimer(seconds: number): string {
@@ -118,9 +176,37 @@ function InspeksiKendaraanContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isClaimMode = searchParams.get('mode') === 'klaim';
+  const shouldBypassInspection = BYPASS_VEHICLE_INSPECTION && !isClaimMode;
 
   const product =
     VEHICLE_PRODUCTS.find((p) => p.id === params.id) || VEHICLE_PRODUCTS[0];
+
+  useEffect(() => {
+    if (!shouldBypassInspection) return;
+    const targetProductId = String(params?.id || product.id);
+    try {
+      const raw = sessionStorage.getItem(PURCHASE_DRAFT_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      sessionStorage.setItem(
+        PURCHASE_DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          ...(parsed && typeof parsed === 'object' ? parsed : {}),
+          productId: parsed?.productId || targetProductId,
+          inspectionBypassed: true,
+          inspectionAreas: [],
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+    const nextParams = new URLSearchParams(searchParams.toString());
+    nextParams.set('inspectionBypassed', '1');
+    router.replace(
+      `/asuransi/kendaraan/${encodeURIComponent(
+        targetProductId
+      )}/beli/konfirmasi?${nextParams.toString()}`
+    );
+  }, [shouldBypassInspection, params?.id, product.id, searchParams, router]);
 
   const [view, setView] = useState<'list' | 'camera' | 'review' | 'summary'>(
     'list'
@@ -144,6 +230,117 @@ function InspeksiKendaraanContent() {
   const [claimSubmitModal, setClaimSubmitModal] = useState<
     'none' | 'confirm' | 'success'
   >('none');
+  const [capturedMediaFile, setCapturedMediaFile] = useState<File | null>(null);
+  const [capturedMediaPreview, setCapturedMediaPreview] = useState<string | null>(null);
+  const [capturedMediaMeta, setCapturedMediaMeta] =
+    useState<MediaStampMetadata | null>(null);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [cameraLive, setCameraLive] = useState(false);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
+  const liveVideoRef = useRef<HTMLVideoElement>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const cachedGeoRef = useRef<{
+    fetchedAt: number;
+    latitude: number | null;
+    longitude: number | null;
+    location_text?: string;
+  } | null>(null);
+  const pendingGeoRef = useRef<Promise<{
+    latitude: number | null;
+    longitude: number | null;
+    location_text?: string;
+  }> | null>(null);
+
+  const resolveGeoCached = () => {
+    const now = Date.now();
+    if (cachedGeoRef.current && now - cachedGeoRef.current.fetchedAt < 120_000) {
+      return Promise.resolve({
+        latitude: cachedGeoRef.current.latitude,
+        longitude: cachedGeoRef.current.longitude,
+        location_text: cachedGeoRef.current.location_text,
+      });
+    }
+    if (pendingGeoRef.current) return pendingGeoRef.current;
+
+    const p = getOptionalGeoInfo(3500, 2500)
+      .then((geo) => {
+        const res = {
+          latitude: geo.latitude,
+          longitude: geo.longitude,
+          location_text: geo.addressText || undefined,
+        };
+        if (geo.latitude !== null && geo.longitude !== null) {
+          cachedGeoRef.current = { fetchedAt: Date.now(), ...res };
+        }
+        return res;
+      })
+      .catch(() => ({
+        latitude: null,
+        longitude: null,
+        location_text: undefined,
+      }))
+      .finally(() => {
+        pendingGeoRef.current = null;
+      });
+
+    pendingGeoRef.current = p;
+    return p;
+  };
+
+  const stopLiveCamera = () => {
+    try {
+      if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state !== 'inactive'
+      ) {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      }
+    } catch {
+      // ignore stop errors
+    }
+    mediaRecorderRef.current = null;
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (liveVideoRef.current) {
+      liveVideoRef.current.srcObject = null;
+    }
+    setCameraLive(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopLiveCamera();
+    };
+  }, []);
+
+  const resolveDraftCode = (): string => {
+    const qCode = (searchParams.get('draftCode') || '').trim();
+    if (qCode) return qCode;
+    try {
+      const raw = sessionStorage.getItem(PURCHASE_DRAFT_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.draftCode === 'string' && parsed.draftCode.trim()) {
+          return parsed.draftCode.trim();
+        }
+      }
+      const generated = generateInspectionDraftCode();
+      const prevObj = raw ? JSON.parse(raw) : {};
+      sessionStorage.setItem(
+        PURCHASE_DRAFT_STORAGE_KEY,
+        JSON.stringify({ ...(prevObj || {}), draftCode: generated })
+      );
+      return generated;
+    } catch {
+      return generateInspectionDraftCode();
+    }
+  };
 
   useEffect(() => {
     if (view !== 'camera' || recordState !== 'recording') return;
@@ -172,7 +369,149 @@ function InspeksiKendaraanContent() {
     }));
   };
 
+  const captureMediaMetaAsync = async (
+    source: 'camera' | 'gallery' | 'fallback'
+  ) => {
+    const baseMeta: MediaStampMetadata = {
+      captured_at: new Date().toISOString(),
+      source,
+    };
+    setCapturedMediaMeta(baseMeta);
+    const geo = await resolveGeoCached();
+    if (geo.latitude !== null && geo.longitude !== null) {
+      setCapturedMediaMeta((curr) =>
+        curr && curr.captured_at === baseMeta.captured_at
+          ? {
+              ...baseMeta,
+              latitude: geo.latitude,
+              longitude: geo.longitude,
+              location_text: geo.location_text,
+            }
+          : curr
+      );
+    }
+  };
+
+  const resetCameraMedia = () => {
+    stopLiveCamera();
+    if (capturedMediaPreview && capturedMediaPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(capturedMediaPreview);
+    }
+    setCapturedMediaFile(null);
+    setCapturedMediaPreview(null);
+    setCapturedMediaMeta(null);
+    setCameraError('');
+    recordedChunksRef.current = [];
+  };
+
+  const startLiveRecording = async () => {
+    setCameraError('');
+    recordedChunksRef.current = [];
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setRecordState('recording');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+        audio: false,
+      });
+      mediaStreamRef.current = stream;
+      setCameraLive(true);
+      if (liveVideoRef.current) {
+        liveVideoRef.current.srcObject = stream;
+        await liveVideoRef.current.play().catch(() => {});
+      }
+
+      const preferredTypes = [
+        'video/webm;codecs=vp9',
+        'video/webm;codecs=vp8',
+        'video/webm',
+        'video/mp4',
+      ];
+      const mimeType =
+        preferredTypes.find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          recordedChunksRef.current.push(ev.data);
+        }
+      };
+      recorder.start(250);
+      mediaRecorderRef.current = recorder;
+      void captureMediaMetaAsync('camera');
+      setRecordState('recording');
+    } catch {
+      // Graceful fallback bila izin kamera ditolak / perangkat tanpa kamera
+      setCameraError(
+        'Kamera tidak tersedia atau izin ditolak. Anda tetap bisa memilih file video dari perangkat.'
+      );
+      setRecordState('recording');
+    }
+  };
+
+  const togglePauseRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (recordState === 'recording') {
+      try {
+        if (rec && rec.state === 'recording') rec.pause();
+      } catch {
+        // ignore
+      }
+      setRecordState('paused');
+    } else {
+      try {
+        if (rec && rec.state === 'paused') rec.resume();
+      } catch {
+        // ignore
+      }
+      setRecordState('recording');
+    }
+  };
+
+  const stopAndPreviewRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (!rec || rec.state === 'inactive') {
+      stopLiveCamera();
+      setRecordState('preview');
+      return;
+    }
+
+    const mime = rec.mimeType || 'video/webm';
+    const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+    rec.onstop = () => {
+      const blob = new Blob(recordedChunksRef.current, { type: mime });
+      stopLiveCamera();
+      if (blob.size > 0) {
+        if (capturedMediaPreview && capturedMediaPreview.startsWith('blob:')) {
+          URL.revokeObjectURL(capturedMediaPreview);
+        }
+        const fileName = `${currentArea.id}-${Date.now()}.${ext}`;
+        const file = new File([blob], fileName, { type: mime });
+        setCapturedMediaFile(file);
+        setCapturedMediaPreview(URL.createObjectURL(blob));
+      }
+      setRecordState('preview');
+    };
+    try {
+      rec.stop();
+    } catch {
+      stopLiveCamera();
+      setRecordState('preview');
+    }
+  };
+
   const openAreaCamera = (index: number) => {
+    resetCameraMedia();
     setActiveIndex(index);
     setCameraMode({ type: 'area' });
     setRecordState('idle');
@@ -181,36 +520,213 @@ function InspeksiKendaraanContent() {
   };
 
   const openAreaReview = (index: number) => {
+    resetCameraMedia();
     setActiveIndex(index);
     setView('review');
   };
 
-  const handleSaveCamera = () => {
+  const handleMediaFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setCameraError('');
+    if (capturedMediaPreview && capturedMediaPreview.startsWith('blob:')) {
+      URL.revokeObjectURL(capturedMediaPreview);
+    }
+    setCapturedMediaFile(file);
+    void captureMediaMetaAsync('gallery');
+    if (file.type.startsWith('video/')) {
+      setCapturedMediaPreview(URL.createObjectURL(file));
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setCapturedMediaPreview(reader.result);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+    setRecordState('preview');
+    e.target.value = '';
+  };
+
+  const handleSaveCamera = async () => {
+    if (uploadingMedia) return;
+    setCameraError('');
+    stopLiveCamera();
+
     if (cameraMode.type === 'area') {
-      updateCurrentResult({
-        durationSec: elapsedSec > 0 ? elapsedSec : 12,
+      const nextDuration = elapsedSec > 0 ? elapsedSec : 12;
+      const labelBase = `${currentArea.id}-area-video`;
+
+      try {
+        setUploadingMedia(true);
+        let fileToUpload: File;
+        let localPreview = capturedMediaPreview || '';
+        let uploadedMime = capturedMediaFile?.type || '';
+
+        if (capturedMediaFile) {
+          fileToUpload = capturedMediaFile;
+        } else {
+          const fallbackLabel = `${currentArea.title} (Video Inspeksi)`;
+          const fallbackDataUrl = generateMockInspectionSvg(fallbackLabel);
+          localPreview = fallbackDataUrl;
+          uploadedMime = 'image/svg+xml';
+          fileToUpload = dataUrlToFile(fallbackDataUrl, `${labelBase}.svg`);
+        }
+
+        const activeDraftCode = resolveDraftCode();
+        const uploaded = await uploadParticipantVehicleDocument({
+          file: fileToUpload,
+          fileName: fileToUpload.name || `${labelBase}.mp4`,
+          draftCode: activeDraftCode,
+          target: 'inspections',
+          label: labelBase,
+        });
+        const previewUrl = `/api/backoffice/v1/storage/preview?key=${encodeURIComponent(
+          uploaded.object_key
+        )}`;
+
+        const uploadedAt = new Date().toISOString();
+        const latestGeo =
+          capturedMediaMeta?.latitude != null &&
+          capturedMediaMeta?.longitude != null
+            ? {
+                latitude: capturedMediaMeta.latitude,
+                longitude: capturedMediaMeta.longitude,
+                location_text: capturedMediaMeta.location_text,
+              }
+            : pendingGeoRef.current
+            ? await pendingGeoRef.current
+            : cachedGeoRef.current;
+        const finalAreaMeta: MediaStampMetadata = {
+          ...(capturedMediaMeta || {
+            captured_at: uploadedAt,
+            source: capturedMediaFile ? 'camera' : 'fallback',
+          }),
+          ...(latestGeo &&
+          latestGeo.latitude !== null &&
+          latestGeo.longitude !== null
+            ? {
+                latitude: latestGeo.latitude,
+                longitude: latestGeo.longitude,
+                location_text: latestGeo.location_text,
+              }
+            : {}),
+          uploaded_at: uploadedAt,
+        };
+        updateCurrentResult({
+          durationSec: nextDuration,
+          videoObjectKey: uploaded.object_key,
+          videoUrl: previewUrl,
+          videoPreview: localPreview || previewUrl,
+          videoMime: uploadedMime,
+          videoMeta: finalAreaMeta,
+        });
+        resetCameraMedia();
+        setView('review');
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Gagal mengunggah video inspeksi sisi kendaraan. Silakan coba lagi.';
+        setCameraError(msg);
+      } finally {
+        setUploadingMedia(false);
+      }
+      return;
+    }
+
+    const panelIdx = cameraMode.panelIdx;
+    const isVideo = cameraMode.type === 'damage_video';
+    const labelBase = `${currentArea.id}-panel-${panelIdx + 1}-${isVideo ? 'video' : 'photo'}`;
+
+    try {
+      setUploadingMedia(true);
+      let fileToUpload: File;
+      let localPreview = capturedMediaPreview || '';
+
+      if (capturedMediaFile) {
+        fileToUpload = capturedMediaFile;
+      } else {
+        const fallbackLabel = `${currentArea.title} Panel ${panelIdx + 1} (${isVideo ? 'Video' : 'Foto'})`;
+        const fallbackDataUrl = generateMockInspectionSvg(fallbackLabel);
+        localPreview = fallbackDataUrl;
+        fileToUpload = dataUrlToFile(fallbackDataUrl, `${labelBase}.svg`);
+      }
+
+      const activeDraftCode = resolveDraftCode();
+      const uploaded = await uploadParticipantVehicleDocument({
+        file: fileToUpload,
+        fileName: fileToUpload.name || `${labelBase}.${isVideo ? 'mp4' : 'jpg'}`,
+        draftCode: activeDraftCode,
+        target: 'inspections',
+        label: labelBase,
       });
-      setView('review');
-    } else if (cameraMode.type === 'damage_video') {
+      const previewUrl = `/api/backoffice/v1/storage/preview?key=${encodeURIComponent(
+        uploaded.object_key
+      )}`;
+
+      const uploadedAt = new Date().toISOString();
+      const latestGeo =
+        capturedMediaMeta?.latitude != null &&
+        capturedMediaMeta?.longitude != null
+          ? {
+              latitude: capturedMediaMeta.latitude,
+              longitude: capturedMediaMeta.longitude,
+              location_text: capturedMediaMeta.location_text,
+            }
+          : pendingGeoRef.current
+          ? await pendingGeoRef.current
+          : cachedGeoRef.current;
+      const finalPanelMeta: MediaStampMetadata = {
+        ...(capturedMediaMeta || {
+          captured_at: uploadedAt,
+          source: capturedMediaFile ? 'camera' : 'fallback',
+        }),
+        ...(latestGeo &&
+        latestGeo.latitude !== null &&
+        latestGeo.longitude !== null
+          ? {
+              latitude: latestGeo.latitude,
+              longitude: latestGeo.longitude,
+              location_text: latestGeo.location_text,
+            }
+          : {}),
+        uploaded_at: uploadedAt,
+      };
       const nextPanels = [...currentResult.panels];
-      if (nextPanels[cameraMode.panelIdx]) {
-        nextPanels[cameraMode.panelIdx] = {
-          ...nextPanels[cameraMode.panelIdx],
-          videoRecorded: true,
-        };
+      if (nextPanels[panelIdx]) {
+        if (isVideo) {
+          nextPanels[panelIdx] = {
+            ...nextPanels[panelIdx],
+            videoRecorded: true,
+            videoObjectKey: uploaded.object_key,
+            videoUrl: previewUrl,
+            videoPreview: localPreview || previewUrl,
+            videoMeta: finalPanelMeta,
+          };
+        } else {
+          nextPanels[panelIdx] = {
+            ...nextPanels[panelIdx],
+            photoCaptured: true,
+            photoObjectKey: uploaded.object_key,
+            photoUrl: previewUrl,
+            photoPreview: localPreview || previewUrl,
+            photoMeta: finalPanelMeta,
+          };
+        }
       }
       updateCurrentResult({ panels: nextPanels });
+      resetCameraMedia();
       setView('review');
-    } else if (cameraMode.type === 'damage_photo') {
-      const nextPanels = [...currentResult.panels];
-      if (nextPanels[cameraMode.panelIdx]) {
-        nextPanels[cameraMode.panelIdx] = {
-          ...nextPanels[cameraMode.panelIdx],
-          photoCaptured: true,
-        };
-      }
-      updateCurrentResult({ panels: nextPanels });
-      setView('review');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengunggah media inspeksi. Silakan coba lagi.';
+      setCameraError(msg);
+    } finally {
+      setUploadingMedia(false);
     }
   };
 
@@ -241,6 +757,16 @@ function InspeksiKendaraanContent() {
     nextPanels[idx] = { ...nextPanels[idx], ...patch };
     updateCurrentResult({ panels: nextPanels });
   };
+
+  if (shouldBypassInspection) {
+    return (
+      <div className="min-h-dvh bg-[#F7F7F7] flex flex-col items-center justify-center px-6 text-center">
+        <p className="text-[14px] font-medium text-gray-800">
+          Melewati langkah inspeksi kendaraan, menuju konfirmasi...
+        </p>
+      </div>
+    );
+  }
 
   /* ==========================================================================
    * LAYAR 2: KAMERA VIDEO KONDISI KENDARAAN / REKAM BAGIAN KERUSAKAN
@@ -285,17 +811,44 @@ function InspeksiKendaraanContent() {
         </div>
 
         <div className="flex-1 relative overflow-hidden bg-gray-800 flex items-center justify-center">
-          <img
-            src="/images/kendaraan.png"
-            alt="Preview Kendaraan"
-            className="w-full h-full object-cover opacity-85"
+          {capturedMediaPreview &&
+          capturedMediaFile?.type.startsWith('video/') ? (
+            <video
+              src={capturedMediaPreview}
+              controls
+              playsInline
+              className="w-full h-full object-contain bg-black"
+            />
+          ) : cameraLive && !isPhotoOnly ? (
+            <video
+              ref={liveVideoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-cover bg-black"
+            />
+          ) : (
+            <img
+              src={capturedMediaPreview || '/images/kendaraan.png'}
+              alt="Preview Kendaraan"
+              className="w-full h-full object-cover opacity-85"
+            />
+          )}
+
+          <input
+            ref={mediaInputRef}
+            type="file"
+            accept={isPhotoOnly ? 'image/*' : 'video/*'}
+            capture={isPhotoOnly ? 'environment' : undefined}
+            className="hidden"
+            onChange={handleMediaFilePick}
           />
 
           <div
             className="bg-black/65 backdrop-blur-xs rounded-xl px-3.5 py-2.5 flex items-start gap-2.5"
             style={{
               position: 'absolute',
-              bottom: '16px',
+              bottom: capturedMediaPreview ? '68px' : '16px',
               left: '16px',
               right: '16px',
             }}
@@ -303,13 +856,26 @@ function InspeksiKendaraanContent() {
             <Info size={16} className="text-[#F5A623] shrink-0 mt-0.5" />
             <p className="text-[11.5px] text-white/95 leading-relaxed">
               {isDamageCamera
-                ? 'Arahkan kamera ke bagian yang rusak'
+                ? 'Arahkan kamera ke bagian yang rusak atau unggah file dari perangkat'
                 : currentArea.guideText}
             </p>
           </div>
+          {(capturedMediaPreview || cameraLive) && (
+            <MediaStampOverlay
+              metadata={capturedMediaMeta}
+              compact
+              position={capturedMediaPreview ? 'bottom' : 'top'}
+            />
+          )}
         </div>
 
         <div className="bg-[#0D0D0D] px-6 pt-5 pb-8">
+          {cameraError && (
+            <div className="max-w-md mx-auto mb-3 rounded-xl bg-red-500/20 border border-red-400/50 px-3 py-2 text-[11.5px] text-red-100 text-center">
+              {cameraError}
+            </div>
+          )}
+
           {!isPhotoOnly && (
             <div className="flex items-center justify-center gap-2 mb-5">
               <span
@@ -328,21 +894,26 @@ function InspeksiKendaraanContent() {
               <div className="max-w-md mx-auto flex items-center justify-between px-4">
                 <button
                   type="button"
-                  onClick={() => setRecordState('idle')}
-                  className="text-[15px] font-medium text-white hover:opacity-80 cursor-pointer"
+                  disabled={uploadingMedia}
+                  onClick={() => {
+                    resetCameraMedia();
+                    setRecordState('idle');
+                  }}
+                  className="text-[15px] font-medium text-white hover:opacity-80 cursor-pointer disabled:opacity-50"
                 >
                   Ambil Ulang
                 </button>
                 <button
                   type="button"
+                  disabled={uploadingMedia}
                   onClick={handleSaveCamera}
-                  className="text-[15px] font-semibold text-white hover:opacity-80 cursor-pointer"
+                  className="text-[15px] font-semibold text-[#F5A623] hover:opacity-85 cursor-pointer disabled:opacity-50"
                 >
-                  Simpan
+                  {uploadingMedia ? 'Mengunggah...' : 'Simpan'}
                 </button>
               </div>
             ) : (
-              <div className="flex flex-col items-center">
+              <div className="flex flex-col items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setRecordState('preview')}
@@ -350,13 +921,21 @@ function InspeksiKendaraanContent() {
                 >
                   <span className="w-full h-full rounded-full bg-white block" />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => mediaInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#F5A623] bg-white/10 hover:bg-white/20 px-3.5 py-1.5 rounded-full transition cursor-pointer"
+                >
+                  <ImagePlus size={14} />
+                  Pilih Foto dari Perangkat
+                </button>
               </div>
             )
           ) : recordState === 'idle' ? (
             <div className="flex flex-col items-center">
               <button
                 type="button"
-                onClick={() => setRecordState('recording')}
+                onClick={startLiveRecording}
                 aria-label="Mulai Rekam"
                 className="w-16 h-16 rounded-full border-2 border-white/80 p-1.5 flex items-center justify-center hover:scale-105 transition cursor-pointer"
               >
@@ -365,17 +944,21 @@ function InspeksiKendaraanContent() {
               <p className="text-[12px] text-white/85 mt-4">
                 Rekam minimal 30 detik secara perlahan
               </p>
+              <button
+                type="button"
+                onClick={() => mediaInputRef.current?.click()}
+                className="mt-3 inline-flex items-center gap-1.5 text-[12px] font-medium text-[#F5A623] bg-white/10 hover:bg-white/20 px-3.5 py-1.5 rounded-full transition cursor-pointer"
+              >
+                <Video size={14} />
+                Pilih Video dari Perangkat
+              </button>
             </div>
           ) : recordState === 'recording' || recordState === 'paused' ? (
             <div className="flex flex-col items-center">
               <div className="bg-[#242424] rounded-full px-6 py-3 flex items-center gap-7">
                 <button
                   type="button"
-                  onClick={() =>
-                    setRecordState(
-                      recordState === 'recording' ? 'paused' : 'recording'
-                    )
-                  }
+                  onClick={togglePauseRecording}
                   aria-label="Jeda"
                   className="text-white hover:opacity-80 cursor-pointer"
                 >
@@ -388,7 +971,7 @@ function InspeksiKendaraanContent() {
 
                 <button
                   type="button"
-                  onClick={() => setRecordState('preview')}
+                  onClick={stopAndPreviewRecording}
                   aria-label="Stop"
                   className="text-white hover:opacity-80 cursor-pointer"
                 >
@@ -403,20 +986,23 @@ function InspeksiKendaraanContent() {
             <div className="max-w-md mx-auto flex items-center justify-between px-4 pt-2 pb-1">
               <button
                 type="button"
+                disabled={uploadingMedia}
                 onClick={() => {
+                  resetCameraMedia();
                   setElapsedSec(0);
                   setRecordState('idle');
                 }}
-                className="text-[15px] font-medium text-white hover:opacity-80 cursor-pointer"
+                className="text-[15px] font-medium text-white hover:opacity-80 cursor-pointer disabled:opacity-50"
               >
                 Rekam Ulang
               </button>
               <button
                 type="button"
+                disabled={uploadingMedia}
                 onClick={handleSaveCamera}
-                className="text-[15px] font-semibold text-white hover:opacity-80 cursor-pointer"
+                className="text-[15px] font-semibold text-[#F5A623] hover:opacity-85 cursor-pointer disabled:opacity-50"
               >
-                Simpan
+                {uploadingMedia ? 'Mengunggah...' : 'Simpan'}
               </button>
             </div>
           )}
@@ -476,26 +1062,67 @@ function InspeksiKendaraanContent() {
           </header>
 
           <div className="max-w-3xl w-full mx-auto px-4 md:px-6 py-4 space-y-3.5">
-            <div className="relative h-44 rounded-2xl overflow-hidden bg-gray-800 shadow-2xs">
-              <img
-                src="/images/kendaraan.png"
-                alt={currentArea.title}
-                className="w-full h-full object-cover"
-              />
-              <div
-                className="bg-black/25 flex items-center justify-center"
-                style={{ position: 'absolute', inset: 0 }}
-              >
-                <span className="w-11 h-11 rounded-full bg-black/55 text-white flex items-center justify-center">
-                  <Play size={20} fill="white" />
-                </span>
-              </div>
+            <div className="relative h-48 rounded-2xl overflow-hidden bg-gray-900 shadow-2xs">
+              {(() => {
+                const areaMediaSrc =
+                  currentResult.videoPreview || currentResult.videoUrl || '';
+                const areaIsVideo =
+                  Boolean(areaMediaSrc) &&
+                  isVideoUrlOrMime(
+                    currentResult.videoPreview || currentResult.videoUrl,
+                    currentResult.videoMime
+                  );
+
+                if (areaMediaSrc && areaIsVideo) {
+                  return (
+                    <video
+                      src={areaMediaSrc}
+                      controls
+                      playsInline
+                      className="w-full h-full object-contain bg-black"
+                    />
+                  );
+                }
+                if (areaMediaSrc) {
+                  return (
+                    <img
+                      src={areaMediaSrc}
+                      alt={currentArea.title}
+                      className="w-full h-full object-contain bg-white"
+                    />
+                  );
+                }
+                return (
+                  <>
+                    <img
+                      src="/images/kendaraan.png"
+                      alt={currentArea.title}
+                      className="w-full h-full object-cover"
+                    />
+                    <div
+                      className="bg-black/25 flex items-center justify-center"
+                      style={{ position: 'absolute', inset: 0 }}
+                    >
+                      <span className="w-11 h-11 rounded-full bg-black/55 text-white flex items-center justify-center">
+                        <Play size={20} fill="white" />
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
               <span
-                className="bg-black/65 text-white text-[11px] font-semibold px-2.5 py-0.5 rounded-full"
-                style={{ position: 'absolute', bottom: '10px', right: '12px' }}
+                className="bg-black/65 text-white text-[11px] font-semibold px-2.5 py-0.5 rounded-full pointer-events-none"
+                style={{ position: 'absolute', top: '10px', right: '12px' }}
               >
                 {formatTimer(currentResult.durationSec)}
               </span>
+              {(currentResult.videoPreview || currentResult.videoUrl) && (
+                <MediaStampOverlay
+                  metadata={currentResult.videoMeta}
+                  duration={formatTimer(currentResult.durationSec)}
+                  compact
+                />
+              )}
             </div>
 
             <div className="bg-white rounded-2xl p-4 shadow-2xs border border-gray-100">
@@ -595,24 +1222,42 @@ function InspeksiKendaraanContent() {
 
                       <div className="grid grid-cols-2 gap-3">
                         {panel.videoRecorded ? (
-                          <div className="relative h-24 rounded-xl overflow-hidden bg-gray-800">
-                            <img
-                              src="/images/kendaraan.png"
-                              alt="Video Kerusakan"
-                              className="w-full h-full object-cover"
-                            />
-                            <div
-                              className="bg-black/25 flex items-center justify-center"
-                              style={{ position: 'absolute', inset: 0 }}
-                            >
-                              <span className="w-8 h-8 rounded-full bg-black/55 text-white flex items-center justify-center">
-                                <Play size={14} fill="white" />
-                              </span>
-                            </div>
+                          <div className="relative h-24 rounded-xl overflow-hidden bg-gray-900">
+                            {(() => {
+                              const pSrc =
+                                panel.videoPreview || panel.videoUrl || '';
+                              const pIsVid =
+                                Boolean(pSrc) &&
+                                isVideoUrlOrMime(
+                                  panel.videoPreview || panel.videoUrl
+                                );
+                              if (pSrc && pIsVid) {
+                                return (
+                                  <video
+                                    src={pSrc}
+                                    controls
+                                    playsInline
+                                    className="w-full h-full object-contain bg-black"
+                                  />
+                                );
+                              }
+                              return (
+                                <img
+                                  src={pSrc || '/images/kendaraan.png'}
+                                  alt="Video Kerusakan"
+                                  className="w-full h-full object-cover"
+                                />
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() =>
-                                updatePanelField(idx, { videoRecorded: false })
+                                updatePanelField(idx, {
+                                  videoRecorded: false,
+                                  videoObjectKey: '',
+                                  videoUrl: '',
+                                  videoPreview: '',
+                                })
                               }
                               className="w-5 h-5 rounded-full bg-[#D32F2F] text-white flex items-center justify-center cursor-pointer"
                               style={{
@@ -628,6 +1273,7 @@ function InspeksiKendaraanContent() {
                           <button
                             type="button"
                             onClick={() => {
+                              resetCameraMedia();
                               setCameraMode({
                                 type: 'damage_video',
                                 panelIdx: idx,
@@ -648,14 +1294,19 @@ function InspeksiKendaraanContent() {
                         {panel.photoCaptured ? (
                           <div className="relative h-24 rounded-xl overflow-hidden bg-gray-800">
                             <img
-                              src="/images/kendaraan.png"
+                              src={panel.photoPreview || '/images/kendaraan.png'}
                               alt="Foto Kerusakan"
                               className="w-full h-full object-cover"
                             />
                             <button
                               type="button"
                               onClick={() =>
-                                updatePanelField(idx, { photoCaptured: false })
+                                updatePanelField(idx, {
+                                  photoCaptured: false,
+                                  photoObjectKey: '',
+                                  photoUrl: '',
+                                  photoPreview: '',
+                                })
                               }
                               className="w-5 h-5 rounded-full bg-[#D32F2F] text-white flex items-center justify-center cursor-pointer"
                               style={{
@@ -671,6 +1322,7 @@ function InspeksiKendaraanContent() {
                           <button
                             type="button"
                             onClick={() => {
+                              resetCameraMedia();
                               setCameraMode({
                                 type: 'damage_photo',
                                 panelIdx: idx,
@@ -733,6 +1385,60 @@ function InspeksiKendaraanContent() {
         return;
       }
 
+      const areaSlugMap: Record<string, string> = {
+        depan: 'tampak-depan',
+        kanan: 'sisi-kanan',
+        belakang: 'tampak-belakang',
+        kiri: 'sisi-kiri',
+        interior: 'interior',
+      };
+      const serializedAreas = INSPECTION_AREAS.map((area) => {
+        const res = results[area.id];
+        const hasDamage = res?.hasDamage === 'yes';
+        const panels =
+          hasDamage && Array.isArray(res?.panels)
+            ? res.panels.map((p) => {
+                const chosenMeta = p.videoMeta || p.photoMeta;
+                return {
+                  panel_name: String(p.name || '').trim(),
+                  notes: String(p.damageType || '').trim(),
+                  duration_label: formatTimer(res?.durationSec || 0),
+                  video_url: p.videoUrl || '',
+                  photo_url: p.photoUrl || '',
+                  ...(chosenMeta || {}),
+                };
+              })
+            : [];
+        return {
+          slug: areaSlugMap[area.id] || area.id,
+          side_name: area.title,
+          duration_sec: res?.durationSec || 0,
+          duration_label: formatTimer(res?.durationSec || 0),
+          video_url: res?.videoUrl || '',
+          ...(res?.videoMeta || {}),
+          has_customer_damage: hasDamage,
+          panels,
+        };
+      });
+
+      const targetProductId = String(params?.id || product.id);
+      try {
+        const raw = sessionStorage.getItem('sp_vehicle_purchase_draft');
+        const parsed = raw ? JSON.parse(raw) : {};
+        if (parsed && typeof parsed === 'object') {
+          sessionStorage.setItem(
+            'sp_vehicle_purchase_draft',
+            JSON.stringify({
+              ...parsed,
+              productId: parsed.productId || targetProductId,
+              inspectionAreas: serializedAreas,
+            })
+          );
+        }
+      } catch {
+        // ignore storage errors
+      }
+
       const nextParams = new URLSearchParams(searchParams.toString());
       const totalDamagedPanels = INSPECTION_AREAS.reduce((acc, area) => {
         const res = results[area.id];
@@ -743,7 +1449,9 @@ function InspeksiKendaraanContent() {
       }, 0);
       nextParams.set('panelRusak', String(totalDamagedPanels));
       router.push(
-        `/asuransi/kendaraan/${product.id}/beli/konfirmasi?${nextParams.toString()}`
+        `/asuransi/kendaraan/${encodeURIComponent(
+          targetProductId
+        )}/beli/konfirmasi?${nextParams.toString()}`
       );
     };
 
@@ -886,7 +1594,7 @@ function InspeksiKendaraanContent() {
         {claimSubmitModal === 'confirm' && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
             <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
+              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#F5A623] bg-[#FFF6E5] flex items-center justify-center">
                 <span className="text-[28px] font-bold text-[#F5A623] leading-none">
                   i
                 </span>
@@ -927,7 +1635,7 @@ function InspeksiKendaraanContent() {
         {claimSubmitModal === 'success' && (
           <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center px-5">
             <div className="w-full max-w-[330px] bg-white rounded-3xl p-6 text-center shadow-xl">
-              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#D81B60] flex items-center justify-center">
+              <div className="w-16 h-16 mx-auto mb-4 rounded-full border-[3px] border-[#F5A623] bg-[#FFF6E5] flex items-center justify-center">
                 <Check size={30} className="text-[#F5A623]" strokeWidth={2.8} />
               </div>
 
@@ -1105,7 +1813,7 @@ function FloatingInput({
   const showFloatingLabel = focused || value.length > 0;
 
   return (
-    <div className="relative bg-white rounded-xl px-4 h-[54px] border border-gray-200 focus-within:border-[#D81B60] flex flex-col justify-center transition-colors">
+    <div className="relative bg-white rounded-xl px-4 h-[54px] border border-gray-200 focus-within:border-[#F5A623] flex flex-col justify-center transition-colors">
       {showFloatingLabel ? (
         <label className="block text-[10.5px] text-gray-400 leading-none mb-1">
           {label}

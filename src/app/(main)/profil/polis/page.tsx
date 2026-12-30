@@ -23,6 +23,7 @@ interface PolicyItem {
   price: number;
   validUntil: string;
   status: string;
+  rawStatus?: string;
   claimEligibility?: {
     canClaim?: boolean;
     hasCompletedFinal?: boolean;
@@ -68,7 +69,10 @@ export default function PolisSayaPage() {
       }
     };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      setOpenDropdown(null);
+    };
   }, []);
 
   useEffect(() => {
@@ -169,13 +173,37 @@ export default function PolisSayaPage() {
     return 'text-[#D32F2F]';
   };
 
+  const formatPeriodDisplay = (raw: string) =>
+    (raw || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\b(\w)/g, (ch) => ch.toUpperCase()) || '-';
+
+  const formatValidUntilDisplay = (pol: PolicyItem) => {
+    const rawSt = (pol.rawStatus || '').toUpperCase().trim();
+    const dispSt = (pol.status || '').toLowerCase().trim();
+    if (
+      rawSt === 'SUBMITTED' ||
+      rawSt === 'REVIEW' ||
+      rawSt === 'IN_REVIEW' ||
+      rawSt === 'PENDING_REVIEW' ||
+      dispSt === 'permohonan asuransi'
+    ) {
+      return '-';
+    }
+    return pol.validUntil || '-';
+  };
+
   return (
     <div className="min-h-dvh bg-[#F7F7F7] pb-12">
       <header className="bg-white border-b border-gray-100 sticky top-0 z-30">
         <div className="max-w-4xl mx-auto px-4 md:px-6 h-14 flex items-center gap-3">
           <button
             type="button"
-            onClick={() => router.back()}
+            onClick={() => {
+              setOpenDropdown(null);
+              router.back();
+            }}
             className="p-1 -ml-1 text-gray-900 hover:opacity-75 cursor-pointer"
           >
             <ArrowLeft size={20} />
@@ -185,15 +213,17 @@ export default function PolisSayaPage() {
       </header>
 
       <section
-        className="w-full py-6 px-4 md:px-6 text-white relative overflow-hidden"
+        className="w-full px-4 md:px-6 text-white relative overflow-hidden"
         style={{ background: 'linear-gradient(135deg, #830958 0%, #B81260 100%)' }}
       >
-        <div className="max-w-4xl mx-auto flex items-center justify-between">
-          <h1 className="text-[20px] md:text-2xl font-bold tracking-tight">Polis Saya</h1>
+        <div className="max-w-4xl mx-auto min-h-[84px] md:min-h-[92px] flex items-center justify-between gap-4 relative">
+          <h1 className="text-[20px] md:text-2xl font-bold tracking-tight whitespace-nowrap relative z-10 py-6 pr-6">
+            Polis Saya
+          </h1>
           <img
-            src="/images/logo.svg"
-            alt="Logo Proteksi Online"
-            className="w-14 h-14 md:w-16 md:h-16 object-contain"
+            src="/images/POLIS.png"
+            alt="Ilustrasi Polis"
+            className="h-[80px] md:h-[88px] w-auto object-contain object-right-bottom shrink-0 self-end pointer-events-none select-none"
           />
         </div>
       </section>
@@ -240,7 +270,7 @@ export default function PolisSayaPage() {
                 }
                 className={`w-full bg-white border rounded-full px-4 py-2.5 text-[12.5px] font-medium flex items-center justify-between gap-2 shadow-2xs transition-all cursor-pointer ${
                   openDropdown === 'status'
-                    ? 'border-[#D81B60] ring-2 ring-[#D81B60]/15 text-[#D81B60]'
+                    ? 'border-[#F5A623] ring-2 ring-[#F5A623]/15 text-[#C9820A]'
                     : 'border-gray-200 text-gray-800 hover:border-gray-300'
                 }`}
               >
@@ -264,12 +294,12 @@ export default function PolisSayaPage() {
                         }}
                         className={`w-full px-4 py-2.5 text-left text-[12px] flex items-center justify-between cursor-pointer ${
                           isSelected
-                            ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
-                            : 'text-gray-700 hover:bg-gray-50 font-medium'
+                            ? 'bg-[#FFF6E5] text-[#C9820A] font-semibold'
+                            : 'text-gray-700 hover:bg-[#FFF6E5]/55 font-medium'
                         }`}
                       >
                         <span>{st}</span>
-                        {isSelected && <Check size={14} className="text-[#D81B60]" />}
+                        {isSelected && <Check size={14} className="text-[#C9820A]" />}
                       </button>
                     );
                   })}
@@ -286,7 +316,7 @@ export default function PolisSayaPage() {
               }
               className={`w-full bg-white border rounded-full px-4 py-2.5 text-[12.5px] font-medium flex items-center justify-between gap-2 shadow-2xs transition-all cursor-pointer ${
                 openDropdown === 'category'
-                  ? 'border-[#D81B60] ring-2 ring-[#D81B60]/15 text-[#D81B60]'
+                  ? 'border-[#F5A623] ring-2 ring-[#F5A623]/15 text-[#C9820A]'
                   : 'border-gray-200 text-gray-800 hover:border-gray-300'
               }`}
             >
@@ -308,12 +338,12 @@ export default function PolisSayaPage() {
                       }}
                       className={`w-full px-4 py-2.5 text-left text-[12px] flex items-center justify-between cursor-pointer ${
                         isSelected
-                          ? 'bg-[#FCEBF3] text-[#D81B60] font-semibold'
-                          : 'text-gray-700 hover:bg-gray-50 font-medium'
+                          ? 'bg-[#FFF6E5] text-[#C9820A] font-semibold'
+                          : 'text-gray-700 hover:bg-[#FFF6E5]/55 font-medium'
                       }`}
                     >
                       <span>{category}</span>
-                      {isSelected && <Check size={14} className="text-[#D81B60]" />}
+                      {isSelected && <Check size={14} className="text-[#C9820A]" />}
                     </button>
                   );
                 })}
@@ -344,6 +374,7 @@ export default function PolisSayaPage() {
               <Link
                 key={pol.id}
                 href={`/profil/polis/${pol.id}`}
+                onClick={() => setOpenDropdown(null)}
                 className="block bg-white rounded-2xl p-4 shadow-2xs border border-gray-100 hover:border-gray-200 transition"
               >
                 <div className="mb-3">
@@ -352,32 +383,34 @@ export default function PolisSayaPage() {
                   </span>
                 </div>
 
-                <div className="flex items-center gap-3.5 pb-3.5 border-b border-gray-100">
-                  <div className="w-14 h-11 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-1.5 shrink-0">
+                <div className="flex items-center gap-4 pb-4 border-b border-gray-100/90">
+                  <div className="w-16 h-12 rounded-xl bg-gray-50 border border-gray-100 flex items-center justify-center p-2 shrink-0">
                     {pol.providerLogo ? (
                       <img
                         src={pol.providerLogo}
                         alt={pol.productName}
-                        className="max-h-7 max-w-full object-contain"
+                        className="max-h-8 max-w-full object-contain"
                       />
                     ) : (
-                      <span className="text-[11px] font-extrabold text-[#0284C7]">
+                      <span className="text-[11.5px] font-extrabold text-[#0284C7]">
                         {(pol.provider || 'AS').slice(0, 2).toUpperCase()}
                       </span>
                     )}
                   </div>
-                  <div className="min-w-0">
-                    <h3 className="text-[15px] font-bold text-gray-900 truncate">
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-[15px] font-bold text-gray-900 truncate leading-snug">
                       {pol.productName}
                     </h3>
-                    <p className="text-[12px] text-gray-600 mt-0.5">
+                    <p className="text-[12px] text-gray-600 mt-1">
                       Periode Perlindungan :{' '}
-                      <span className="font-bold text-gray-900">{pol.period}</span>
+                      <span className="font-bold text-gray-900">
+                        {formatPeriodDisplay(pol.period)}
+                      </span>
                     </p>
                   </div>
                 </div>
 
-                <div className="pt-3 flex items-center justify-between text-[12px]">
+                <div className="pt-3.5 flex items-center justify-between gap-4 text-[12px]">
                   <div>
                     <p className="text-gray-500">Status Polis</p>
                     <p className={`font-bold mt-0.5 ${getStatusColor(pol.status)}`}>
@@ -386,7 +419,9 @@ export default function PolisSayaPage() {
                   </div>
                   <div className="text-right">
                     <p className="text-gray-500">Berlaku sampai</p>
-                    <p className="font-bold text-gray-900 mt-0.5">{pol.validUntil}</p>
+                    <p className="font-bold text-gray-900 mt-0.5">
+                      {formatValidUntilDisplay(pol)}
+                    </p>
                   </div>
                 </div>
               </Link>

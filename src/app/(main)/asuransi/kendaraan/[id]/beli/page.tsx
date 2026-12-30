@@ -1,8 +1,51 @@
 ﻿'use client';
 
-import React, { useState, useRef, useEffect, useMemo } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useState, useRef, useEffect, useMemo, Suspense } from 'react';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { X, ChevronDown, Check } from 'lucide-react';
+
+const VEHICLE_DRAFT_STORAGE_KEY = 'sp_vehicle_draft';
+
+interface VehicleDraft {
+  jenis: string;
+  plat: string;
+  merk: string;
+  model: string;
+  tipe: string;
+  tahun: string;
+}
+
+function isVehicleDraftComplete(v: VehicleDraft): boolean {
+  return Boolean(
+    v.jenis.trim() &&
+      v.plat.trim() &&
+      v.merk.trim() &&
+      v.model.trim() &&
+      v.tipe.trim() &&
+      v.tahun.trim()
+  );
+}
+
+function readStoredVehicleDraft(): Partial<VehicleDraft> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = sessionStorage.getItem(VEHICLE_DRAFT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<VehicleDraft>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveVehicleDraft(v: VehicleDraft) {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(VEHICLE_DRAFT_STORAGE_KEY, JSON.stringify(v));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface VehicleMasterOptionRow {
   vehicle_category?: string;
@@ -75,14 +118,19 @@ const DEFAULT_PLAT_OPTIONS = [
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 
-export default function CariAsuransiKendaraanPage() {
+function BeliKendaraanGateContent() {
+  const params = useParams<{ id: string }>();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const productId = String(params?.id || '');
 
   const [dbVehicleTypes, setDbVehicleTypes] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<VehicleMasterOptionRow[]>([]);
   const [loadingOptions, setLoadingOptions] = useState(true);
+  const [hydrated, setHydrated] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
 
-  const [vehicleData, setVehicleData] = useState({
+  const [vehicleData, setVehicleData] = useState<VehicleDraft>({
     jenis: '',
     plat: '',
     merk: '',
@@ -92,6 +140,34 @@ export default function CariAsuransiKendaraanPage() {
   });
   const [errorMsg, setErrorMsg] = useState('');
   const [isSearching, setIsSearching] = useState(false);
+
+  useEffect(() => {
+    const stored = readStoredVehicleDraft();
+    const resolved: VehicleDraft = {
+      jenis: (searchParams.get('jenis') || stored.jenis || '').trim(),
+      plat: (searchParams.get('plat') || stored.plat || '').trim().toUpperCase(),
+      merk: (searchParams.get('merk') || stored.merk || '').trim(),
+      model: (searchParams.get('model') || stored.model || '').trim(),
+      tipe: (searchParams.get('tipe') || stored.tipe || '').trim(),
+      tahun: (searchParams.get('tahun') || stored.tahun || '').trim(),
+    };
+
+    setVehicleData(resolved);
+    setHydrated(true);
+
+    if (productId && isVehicleDraftComplete(resolved)) {
+      saveVehicleDraft(resolved);
+      setRedirecting(true);
+      const nextParams = new URLSearchParams({ ...resolved });
+      const planIdParam = (searchParams.get('planId') || '').trim();
+      const planNameParam = (searchParams.get('planName') || '').trim();
+      if (planIdParam) nextParams.set('planId', planIdParam);
+      if (planNameParam) nextParams.set('planName', planNameParam);
+      router.replace(
+        `/asuransi/kendaraan/${encodeURIComponent(productId)}/beli/form?${nextParams.toString()}`
+      );
+    }
+  }, [productId, router, searchParams]);
 
   useEffect(() => {
     let active = true;
@@ -257,27 +333,35 @@ export default function CariAsuransiKendaraanPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (
-      !vehicleData.jenis ||
-      !vehicleData.plat ||
-      !vehicleData.merk ||
-      !vehicleData.model ||
-      !vehicleData.tipe ||
-      !vehicleData.tahun
-    ) {
+    const normalized: VehicleDraft = {
+      jenis: vehicleData.jenis.trim(),
+      plat: vehicleData.plat.trim().toUpperCase(),
+      merk: vehicleData.merk.trim(),
+      model: vehicleData.model.trim(),
+      tipe: vehicleData.tipe.trim(),
+      tahun: vehicleData.tahun.trim(),
+    };
+    if (!isVehicleDraftComplete(normalized)) {
       setErrorMsg('Harap lengkapi seluruh data kendaraan terlebih dahulu.');
       return;
     }
     setErrorMsg('');
     setIsSearching(true);
+    saveVehicleDraft(normalized);
 
-    const query = new URLSearchParams(vehicleData).toString();
-    setTimeout(() => {
-      router.push(`/asuransi/kendaraan/daftar?${query}`);
-    }, 800);
+    const nextParams = new URLSearchParams({ ...normalized });
+    const planIdParam = (searchParams.get('planId') || '').trim();
+    const planNameParam = (searchParams.get('planName') || '').trim();
+    if (planIdParam) nextParams.set('planId', planIdParam);
+    if (planNameParam) nextParams.set('planName', planNameParam);
+    const query = nextParams.toString();
+    const targetPath = productId
+      ? `/asuransi/kendaraan/${encodeURIComponent(productId)}/beli/form?${query}`
+      : `/asuransi/kendaraan/daftar?${query}`;
+    router.push(targetPath);
   };
 
-  if (isSearching) {
+  if (!hydrated || redirecting || isSearching) {
     return (
       <div className="min-h-dvh bg-[#F7F7F7] flex flex-col items-center justify-center px-6 text-center">
         <div className="flex items-center gap-2 mb-5">
@@ -286,7 +370,7 @@ export default function CariAsuransiKendaraanPage() {
           <span className="w-2.5 h-2.5 rounded-full bg-[#E95B8F] animate-bounce" />
         </div>
         <p className="text-[14.5px] font-medium text-[#D81B60]">
-          Sedang mencari asuransi terbaik
+          Menyiapkan formulir pembelian...
         </p>
       </div>
     );
@@ -470,11 +554,25 @@ export default function CariAsuransiKendaraanPage() {
             type="submit"
             className="w-full h-[48px] rounded-xl bg-[#F5A623] hover:bg-[#e59819] text-white font-semibold text-[15px] transition cursor-pointer"
           >
-            Cari Produk Asuransi
+            Lanjutkan Pembelian
           </button>
         </div>
       </form>
     </div>
+  );
+}
+
+export default function BeliAsuransiKendaraanPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-dvh bg-[#F7F7F7] flex items-center justify-center text-[13px] text-gray-500">
+          Menyiapkan formulir pembelian...
+        </div>
+      }
+    >
+      <BeliKendaraanGateContent />
+    </Suspense>
   );
 }
 

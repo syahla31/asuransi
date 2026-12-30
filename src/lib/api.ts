@@ -281,16 +281,82 @@ export async function uploadParticipantClaimDocument(params: {
 }
 
 export function dataUrlToFile(dataUrl: string, fileName: string): File {
-  const arr = dataUrl.split(',');
-  const mimeMatch = arr[0]?.match(/:(.*?);/);
+  const commaIdx = dataUrl.indexOf(',');
+  const header = commaIdx >= 0 ? dataUrl.slice(0, commaIdx) : '';
+  const body = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+  const mimeMatch = header.match(/data:([^;,]+)/i);
   const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-  const bstr = atob(arr[1] || '');
-  let n = bstr.length;
-  const u8arr = new Uint8Array(n);
-  while (n--) {
-    u8arr[n] = bstr.charCodeAt(n);
+
+  if (header.toLowerCase().includes(';base64')) {
+    const bstr = atob(body);
+    let n = bstr.length;
+    const u8arr = new Uint8Array(n);
+    while (n--) {
+      u8arr[n] = bstr.charCodeAt(n);
+    }
+    return new File([u8arr], fileName, { type: mime });
   }
-  return new File([u8arr], fileName, { type: mime });
+
+  // Handle UTF-8 / URL-encoded data URLs (e.g. data:image/svg+xml;utf8,...)
+  const decoded = decodeURIComponent(body);
+  return new File([decoded], fileName, { type: mime });
+}
+
+export type VehicleDocUploadFolderKey =
+  | 'ktp'
+  | 'stnk'
+  | 'vin'
+  | 'front'
+  | 'right'
+  | 'rear'
+  | 'left'
+  | 'inspections';
+
+export function buildVehicleApplicationFolder(
+  draftCode: string,
+  target: VehicleDocUploadFolderKey
+): string {
+  const safeCode =
+    String(draftCode || '')
+      .trim()
+      .replace(/[^A-Za-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'DRAFT';
+  if (
+    target === 'front' ||
+    target === 'right' ||
+    target === 'rear' ||
+    target === 'left'
+  ) {
+    return `applications/${safeCode}/vehicles/${target}`;
+  }
+  return `applications/${safeCode}/${target}`;
+}
+
+export async function uploadParticipantVehicleDocument(params: {
+  file: File | Blob;
+  fileName: string;
+  draftCode: string;
+  target: VehicleDocUploadFolderKey;
+  label?: string;
+}): Promise<StorageUploadResult> {
+  const formData = new FormData();
+  formData.append('file', params.file, params.fileName);
+  formData.append(
+    'folder',
+    buildVehicleApplicationFolder(params.draftCode, params.target)
+  );
+  if (params.label) {
+    formData.append('label', params.label);
+  }
+
+  const res = await participantFetch<{ data: StorageUploadResult }>(
+    '/api/v1/storage/upload',
+    {
+      method: 'POST',
+      body: formData,
+    }
+  );
+  return res.data;
 }
 
 export function loginParticipant(credentials: {
@@ -482,10 +548,11 @@ export interface LegalContentItem {
 }
 
 export async function fetchLegalContentBySlug(
-  slug: 'terms' | 'privacy'
+  slug: 'terms' | 'privacy' | 'claim-guide'
 ): Promise<LegalContentItem> {
   const res = await participantFetch<{ data: LegalContentItem }>(
-    `/api/v1/legal/${slug}`
+    `/api/v1/legal/${slug}`,
+    { skipAuthRedirect: true }
   );
   return res.data;
 }
@@ -681,4 +748,117 @@ export async function fetchVehicleOptions(): Promise<VehicleOptionsResponse> {
     categories: res.data?.categories || [],
     typesByCat: res.data?.typesByCat || {},
   };
+}
+
+export const BYPASS_VEHICLE_INSPECTION =
+  process.env.NEXT_PUBLIC_BYPASS_VEHICLE_INSPECTION === 'true' ||
+  process.env.NEXT_PUBLIC_BYPASS_VEHICLE_INSPECTION === '1';
+
+export interface MediaCaptureMetadata {
+  captured_at?: string;
+  uploaded_at?: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  location_text?: string;
+  source?: 'camera' | 'gallery' | 'fallback' | string;
+}
+
+export interface VehicleCheckoutPayload {
+  draft_code: string;
+  product_id: string;
+  plan_id?: string;
+  plan_name?: string;
+  period_label: string;
+  duration_multiplier: number;
+  agreed_terms: boolean;
+  inspection_bypassed?: boolean;
+  extensions: Array<{
+    id: string;
+    extension_name: string;
+    selected_limit?: string;
+    insured_count?: number;
+  }>;
+  insured: {
+    full_name: string;
+    nik: string;
+    phone: string;
+    email?: string;
+    birth_date: string;
+    gender: string;
+    province?: string;
+    city?: string;
+    district?: string;
+    address_detail: string;
+  };
+  vehicle: {
+    vehicle_type: string;
+    plate_code?: string;
+    brand: string;
+    model: string;
+    variant?: string;
+    year: string;
+    plate_number: string;
+    chassis_number: string;
+    engine_number: string;
+    usage_type: string;
+    condition_label: string;
+  };
+  documents: Array<
+    {
+      doc_key: string;
+      object_key: string;
+      file_url: string;
+    } & MediaCaptureMetadata
+  >;
+  inspection_areas: Array<
+    {
+      slug: string;
+      side_name?: string;
+      duration_sec?: number;
+      duration_label?: string;
+      video_url?: string;
+      has_customer_damage: boolean;
+      panels: Array<
+        {
+          panel_name: string;
+          notes: string;
+          duration_label?: string;
+          video_url?: string;
+          photo_url?: string;
+        } & MediaCaptureMetadata
+      >;
+    } & MediaCaptureMetadata
+  >;
+}
+
+export interface VehicleCheckoutResult {
+  application_id: string;
+  spau_number: string;
+  draft_code: string;
+  policy_id: string;
+  policy_number: string;
+  transaction_id: string;
+  transaction_code: string;
+  base_premium: number;
+  extensions_total: number;
+  total_premium: number;
+  platform_fee?: number;
+  total_payment?: number;
+  status: string;
+  policy_status: string;
+  payment_status?: string;
+  idempotent_replay?: boolean;
+}
+
+export async function submitVehicleCheckout(
+  payload: VehicleCheckoutPayload
+): Promise<VehicleCheckoutResult> {
+  const res = await participantFetch<{ data: VehicleCheckoutResult }>(
+    '/api/v1/vehicles/checkout',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+  return res.data;
 }
